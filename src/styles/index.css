@@ -2308,3 +2308,411 @@ a {
   font-size: 0.78rem;
   color: var(--ink-secondary);
 }
+
+/* Budget & Min m² Filter Row */
+.budget-area-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.budget-presets-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.budget-presets-group::-webkit-scrollbar {
+  display: none;
+}
+
+.budget-inputs-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mini-num-input {
+  width: 96px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-size: 0.78rem;
+  color: var(--ink-primary);
+  font-family: var(--font-body);
+}
+
+.mini-num-input:focus {
+  outline: none;
+  border-color: var(--emerald-600);
+}
+
+.range-dash {
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+}
+
+.mini-area-select {
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.filter-reset-pill {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  background: #fef2f2;
+  color: #dc2626;
+  font-size: 0.75rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+/* Market Intelligence Strip */
+.market-intel-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(135deg, #f8fafc 0%, #ecfdf5 100%);
+  border: 1px solid rgba(5, 150, 105, 0.22);
+}
+
+.market-stat-cell {
+  flex: 1 1 130px;
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: 11px;
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+
+.market-stat-cell.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.market-stat-cell.clickable:hover {
+  border-color: var(--emerald-600);
+  transform: translateY(-1px);
+}
+
+.market-stat-cell span {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.market-stat-cell strong {
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--ink-primary);
+}
+
+.market-deal-toggle {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  border-radius: 11px;
+  border: 1px solid rgba(5, 150, 105, 0.35);
+  background: #ffffff;
+  color: var(--emerald-700);
+  font-size: 0.8rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.market-deal-toggle.active,
+.market-deal-toggle:hover {
+  background: var(--emerald-600);
+  color: #ffffff;
+  border-color: var(--emerald-600);
+}
+
+/* Deal Badge & Quick Card Tools */
+.deal-badge-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  background: #059669;
+  color: #ffffff;
+  font-size: 0.69rem;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(5, 150, 105, 0.35);
+}
+
+.listing-quick-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.card-tool-btn {
+  height: 29px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.card-tool-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.card-tool-btn.active {
+  background: var(--emerald-50);
+  border-color: var(--emerald-600);
+  color: var(--emerald-700);
+}
+
+/* Floating Compare Bar */
+.floating-compare-bar {
+  position: fixed;
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  right: 16px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  background: #0f172a;
+  color: #ffffff;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.32);
+  overflow: hidden;
+}
+
+@media (min-width: 1080px) {
+  .floating-compare-bar {
+    bottom: 22px;
+    right: 24px;
+  }
+}
+
+.floating-compare-main {
+  border: none;
+  background: transparent;
+  color: #ffffff;
+  padding: 10px 15px;
+  font-size: 0.83rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.floating-compare-main:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.floating-compare-clear {
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: #cbd5e1;
+  padding: 10px 12px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.floating-compare-clear:hover {
+  color: #ffffff;
+}
+
+/* Compare Modal */
+.modal-sheet-wide {
+  max-width: 860px;
+}
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+@media (min-width: 680px) {
+  .compare-grid {
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  }
+}
+
+.compare-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compare-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.compare-card-title {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.35;
+  color: var(--ink-primary);
+}
+
+.compare-specs {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.compare-specs > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.compare-specs dt {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.compare-specs dd {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  text-align: right;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.compare-win {
+  color: var(--emerald-700) !important;
+}
+
+.compare-win-tag {
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: #dcfce7;
+  color: #166534;
+}
+
+/* Mortgage Modal */
+.mortgage-listing-sub {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+}
+
+.mortgage-result-hero {
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+  color: #ffffff;
+  border-radius: var(--radius-md);
+  padding: 16px;
+  margin-top: 8px;
+}
+
+.mortgage-hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.mortgage-hero-main span {
+  font-size: 0.76rem;
+  color: #94a3b8;
+}
+
+.mortgage-hero-main strong {
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: #34d399;
+}
+
+.mortgage-hero-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.mortgage-hero-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mortgage-hero-grid span {
+  font-size: 0.69rem;
+  color: #94a3b8;
+}
+
+.mortgage-hero-grid strong {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.preset-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

@@ -1,6 +1,19 @@
 import React from 'react';
-import { Calendar, ExternalLink, Heart, MapPin, Maximize2, Home, Trash2 } from 'lucide-react';
+import {
+  Calculator,
+  Calendar,
+  ExternalLink,
+  Heart,
+  Home,
+  MapPin,
+  Maximize2,
+  Scale,
+  Share2,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import type { Listing } from '../types';
+import type { DealInfo } from '../utils/marketStats';
 import {
   formatPriceTRY,
   formatRelativeDateTr,
@@ -12,8 +25,13 @@ interface ListingCardProps {
   listing: Listing;
   isFavorite: boolean;
   isSelected: boolean;
+  isCompared: boolean;
+  dealInfo?: DealInfo | null;
   canDelete: boolean;
   onToggleFavorite: (listing: Listing) => void;
+  onToggleCompare: (listing: Listing) => void;
+  onShare: (listing: Listing) => void;
+  onOpenMortgage?: (listing: Listing) => void;
   onFocusOnMap: (listing: Listing) => void;
   onDelete?: (listing: Listing) => void;
 }
@@ -22,8 +40,13 @@ export const ListingCard: React.FC<ListingCardProps> = ({
   listing,
   isFavorite,
   isSelected,
+  isCompared,
+  dealInfo,
   canDelete,
   onToggleFavorite,
+  onToggleCompare,
+  onShare,
+  onOpenMortgage,
   onFocusOnMap,
   onDelete,
 }) => {
@@ -64,6 +87,12 @@ export const ListingCard: React.FC<ListingCardProps> = ({
           <span className={`tx-chip ${listing.transactionType}`}>
             {listing.transactionType === 'satilik' ? 'Satılık' : 'Kiralık'}
           </span>
+          {dealInfo && (
+            <span className="deal-badge-chip" title="Bölge medyan fiyatının altında">
+              <Sparkles size={11} />
+              <span>{dealInfo.label}</span>
+            </span>
+          )}
         </div>
 
         <button
@@ -121,6 +150,41 @@ export const ListingCard: React.FC<ListingCardProps> = ({
           )}
           <span>{PROPERTY_TYPE_LABEL[listing.propertyType]}</span>
           {listing.floor && <span>{listing.floor}</span>}
+        </div>
+
+        <div className="listing-quick-tools">
+          <button
+            type="button"
+            className={`card-tool-btn ${isCompared ? 'active' : ''}`}
+            onClick={() => onToggleCompare(listing)}
+          >
+            <Scale size={13} />
+            <span>{isCompared ? 'Karşılaştırmada' : 'Karşılaştır'}</span>
+          </button>
+
+          {listing.transactionType === 'satilik' &&
+            typeof listing.price === 'number' &&
+            listing.price > 0 &&
+            onOpenMortgage && (
+              <button
+                type="button"
+                className="card-tool-btn"
+                onClick={() => onOpenMortgage(listing)}
+              >
+                <Calculator size={13} />
+                <span>Kredi</span>
+              </button>
+            )}
+
+          <button
+            type="button"
+            className="card-tool-btn"
+            onClick={() => onShare(listing)}
+            aria-label="İlanı paylaş"
+          >
+            <Share2 size={13} />
+            <span>Paylaş</span>
+          </button>
         </div>
 
         <div className="listing-footer">

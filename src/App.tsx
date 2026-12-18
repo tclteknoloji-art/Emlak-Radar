@@ -25,11 +25,14 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  Scale,
   Search,
   Shield,
   ShieldCheck,
   Sparkles,
   Trash2,
+  TrendingDown,
+  X,
 } from 'lucide-react';
 import turkeyCitiesRaw from './data/turkeyCities.json';
 import {
@@ -55,20 +58,49 @@ import type {
 import {
   buildPortalLinks,
   findNearestTurkishLocation,
+  formatPriceTRY,
   haversineKm,
   PORTAL_META,
   PROPERTY_TYPE_OPTIONS,
   ROOM_OPTIONS,
 } from './utils/portals';
+import { computeMarketStats, getDealInfo } from './utils/marketStats';
 import { ListingCard } from './components/ListingCard';
 import { RadarMap } from './components/RadarMap';
 import { AddListingModal } from './components/AddListingModal';
 import { InstallAppSection } from './components/InstallAppSection';
 import { LocationPickerModal } from './components/LocationPickerModal';
 import { LiveSourceModal } from './components/LiveSourceModal';
+import { CompareModal } from './components/CompareModal';
+import { MortgageModal } from './components/MortgageModal';
 
 const TURKEY_CITIES = turkeyCitiesRaw as CityItem[];
 const DEFAULT_CENTER = { lat: 40.9854, lng: 29.0279 }; // Kadıköy, İstanbul
+
+const BUDGET_PRESETS: Record<TransactionType, { label: string; max: number | null }[]> = {
+  satilik: [
+    { label: 'Tüm Fiyatlar', max: null },
+    { label: '≤ 3M ₺', max: 3_000_000 },
+    { label: '≤ 5M ₺', max: 5_000_000 },
+    { label: '≤ 8M ₺', max: 8_000_000 },
+    { label: '≤ 12M ₺', max: 12_000_000 },
+  ],
+  kiralik: [
+    { label: 'Tüm Kiralar', max: null },
+    { label: '≤ 20B ₺', max: 20_000 },
+    { label: '≤ 30B ₺', max: 30_000 },
+    { label: '≤ 45B ₺', max: 45_000 },
+    { label: '≤ 60B ₺', max: 60_000 },
+  ],
+};
+
+const MIN_AREA_OPTIONS = [
+  { label: 'Tüm m²', value: 0 },
+  { label: '70+ m²', value: 70 },
+  { label: '100+ m²', value: 100 },
+  { label: '130+ m²', value: 130 },
+  { label: '160+ m²', value: 160 },
+];
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -109,8 +141,17 @@ export function App() {
   const [propertyType, setPropertyType] = useState<'all' | PropertyType>('all');
   const [roomFilter, setRoomFilter] = useState<string>('all');
   const [portalFilter, setPortalFilter] = useState<'all' | PortalId>('all');
+  const [minPriceInput, setMinPriceInput] = useState<string>('');
+  const [maxPriceInput, setMaxPriceInput] = useState<string>('');
+  const [minAreaSqm, setMinAreaSqm] = useState<number>(0);
+  const [dealsOnly, setDealsOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<SortOption>('date_desc');
   const [searchText, setSearchText] = useState('');
+
+  // Compare & Mortgage Tools
+  const [compareList, setCompareList] = useState<Listing[]>([]);
+  const [showCompareModal, setShowCompareModal] = useState(false);
+  const [mortgageListing, setMortgageListing] = useState<Listing | null>(null);
 
   // Radar & Map State
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
@@ -356,16 +397,48 @@ export function App() {
     return Array.from(byUrl.values());
   }, [listings, liveListings]);
 
-  const filteredListings = useMemo(() => {
-    const q = searchText.trim().toLocaleLowerCase('tr-TR');
+  const parsedMinPrice = useMemo(() => {
+    const n = Number(minPriceInput.replace(/[^\d]/g, ''));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }, [minPriceInput]);
 
-    const enriched = allListings
+  const parsedMaxPrice = useMemo(() => {
+    const n = Number(maxPriceInput.replace(/[^\d]/g, ''));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }, [maxPriceInput]);
+
+  // Base district/category listings (used for authentic market median & deal detection)
+  const marketBaseListings = useMemo(() => {
+    return allListings
       .filter((item) => item.transactionType === transactionType)
       .filter((item) => (item.isLiveMeta ? true : citySlug === 'all' ? true : item.citySlug === citySlug))
       .filter((item) => (item.isLiveMeta ? true : districtSlug === 'all' ? true : item.districtSlug === districtSlug))
       .filter((item) => (propertyType === 'all' ? true : item.propertyType === propertyType))
-      .filter((item) => (roomFilter === 'all' ? true : item.rooms === roomFilter))
+      .filter((item) => (roomFilter === 'all' ? true : item.rooms === roomFilter));
+  }, [allListings, transactionType, citySlug, districtSlug, propertyType, roomFilter]);
+
+  const marketStats = useMemo(() => computeMarketStats(marketBaseListings), [marketBaseListings]);
+
+  const filteredListings = useMemo(() => {
+    const q = searchText.trim().toLocaleLowerCase('tr-TR');
+
+    const enriched = marketBaseListings
       .filter((item) => (portalFilter === 'all' ? true : item.portal === portalFilter))
+      .filter((item) => {
+        if (parsedMinPrice !== null) {
+          if (typeof item.price !== 'number' || item.price < parsedMinPrice) return false;
+        }
+        if (parsedMaxPrice !== null) {
+          if (typeof item.price !== 'number' || item.price > parsedMaxPrice) return false;
+        }
+        if (minAreaSqm > 0) {
+          if (!item.areaSqm || item.areaSqm < minAreaSqm) return false;
+        }
+        if (dealsOnly) {
+          if (!marketStats.dealListingIds.has(item.id)) return false;
+        }
+        return true;
+      })
       .filter((item) => {
         if (!q) return true;
         const hay = `${item.title} ${item.addressText} ${item.rooms} ${item.portalLabel} ${item.snippet || ''}`.toLocaleLowerCase('tr-TR');
@@ -407,31 +480,36 @@ export function App() {
 
     return enriched;
   }, [
-    allListings,
-    transactionType,
-    citySlug,
-    districtSlug,
-    propertyType,
-    roomFilter,
+    marketBaseListings,
+    marketStats,
     portalFilter,
+    parsedMinPrice,
+    parsedMaxPrice,
+    minAreaSqm,
+    dealsOnly,
     searchText,
     userLocation,
     radiusKm,
     sortBy,
   ]);
 
+  const compareIds = useMemo(() => new Set(compareList.map((c) => c.id)), [compareList]);
+
+  const hasActiveAdvancedFilters =
+    parsedMinPrice !== null ||
+    parsedMaxPrice !== null ||
+    minAreaSqm > 0 ||
+    dealsOnly ||
+    portalFilter !== 'all' ||
+    roomFilter !== 'all';
+
   const portalCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const item of allListings) {
-      if (item.transactionType !== transactionType) continue;
-      if (!item.isLiveMeta && citySlug !== 'all' && item.citySlug !== citySlug) continue;
-      if (!item.isLiveMeta && districtSlug !== 'all' && item.districtSlug !== districtSlug) continue;
-      if (propertyType !== 'all' && item.propertyType !== propertyType) continue;
-      if (roomFilter !== 'all' && item.rooms !== roomFilter) continue;
+    for (const item of marketBaseListings) {
       counts[item.portal] = (counts[item.portal] || 0) + 1;
     }
     return counts;
-  }, [allListings, transactionType, citySlug, districtSlug, propertyType, roomFilter]);
+  }, [marketBaseListings]);
 
   const mapCamera = useMemo(() => {
     if (selectedListingId) {
@@ -916,12 +994,95 @@ export function App() {
     return 'dismissed';
   }
 
+  function handleToggleCompare(listing: Listing) {
+    setCompareList((prev) => {
+      if (prev.some((item) => item.id === listing.id)) {
+        showToast('Karşılaştırmadan çıkarıldı.');
+        return prev.filter((item) => item.id !== listing.id);
+      }
+      if (prev.length >= 3) {
+        showToast('En fazla 3 ilan aynı anda karşılaştırılabilir.');
+        return prev;
+      }
+      const next = [...prev, listing];
+      showToast(`Karşılaştırmaya eklendi (${next.length}/3).`);
+      return next;
+    });
+  }
+
+  async function handleShareListing(listing: Listing) {
+    const priceLabel = formatPriceTRY(listing.price, listing.transactionType);
+    const text = `🏠 ${listing.title}\n💰 ${priceLabel} · ${listing.rooms}${
+      listing.areaSqm > 0 ? ` · ${listing.areaSqm} m²` : ''
+    }\n📍 ${listing.addressText} (${listing.portalLabel})`;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: listing.title,
+          text,
+          url: listing.sourceUrl,
+        });
+        return;
+      } catch {
+        // User cancelled or share unsupported — fallback to clipboard below
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(`${text}\n${listing.sourceUrl}`);
+      showToast('İlan bilgisi ve linki kopyalandı — WhatsApp’ta paylaşabilirsiniz!');
+    } catch {
+      showToast('Link kopyalanamadı; doğrudan İlanı Aç’ı kullanabilirsiniz.');
+    }
+  }
+
+  function handleResetAdvancedFilters() {
+    setMinPriceInput('');
+    setMaxPriceInput('');
+    setMinAreaSqm(0);
+    setDealsOnly(false);
+    setPortalFilter('all');
+    setRoomFilter('all');
+    setSearchText('');
+  }
+
   const favoriteListings = useMemo(() => {
-    const byId = new Map(listings.map((l) => [l.id, l]));
-    return favorites
-      .map((fav) => byId.get(fav.listingId))
-      .filter((x): x is Listing => Boolean(x));
-  }, [favorites, listings]);
+    const byId = new Map(allListings.map((l) => [l.id, l]));
+    return favorites.map((fav): Listing => {
+      const matched = byId.get(fav.listingId);
+      if (matched) return matched;
+      const portalMeta = PORTAL_META[fav.portal] || PORTAL_META.emlak24;
+      return {
+        id: fav.listingId,
+        title: fav.title,
+        portal: fav.portal,
+        portalLabel: portalMeta.label,
+        transactionType: fav.transactionType,
+        propertyType: 'daire',
+        price: fav.price > 1 ? fav.price : null,
+        currency: 'TRY',
+        city: fav.city,
+        citySlug: '',
+        district: fav.district,
+        districtSlug: '',
+        neighborhood: fav.district,
+        addressText: `${fav.district}, ${fav.city}`,
+        rooms: 'Daire',
+        areaSqm: 0,
+        floor: '',
+        buildingAge: '',
+        lat: DEFAULT_CENTER.lat,
+        lng: DEFAULT_CENTER.lng,
+        imageUrl:
+          fav.transactionType === 'kiralik'
+            ? '/images/modern-kiralik.jpg'
+            : '/images/istanbul-daire.jpg',
+        sourceUrl: fav.sourceUrl,
+        publishedAt: fav.createdAt,
+        isLiveMeta: true,
+      };
+    });
+  }, [favorites, allListings]);
 
   const activeLocationLabel = userLocation
     ? detectedLocation
@@ -1049,7 +1210,12 @@ export function App() {
                     role="tab"
                     aria-selected={transactionType === 'satilik'}
                     className={transactionType === 'satilik' ? 'active' : ''}
-                    onClick={() => setTransactionType('satilik')}
+                    onClick={() => {
+                      setTransactionType('satilik');
+                      setMinPriceInput('');
+                      setMaxPriceInput('');
+                      setDealsOnly(false);
+                    }}
                   >
                     Satılık
                   </button>
@@ -1059,7 +1225,12 @@ export function App() {
                     role="tab"
                     aria-selected={transactionType === 'kiralik'}
                     className={transactionType === 'kiralik' ? 'active' : ''}
-                    onClick={() => setTransactionType('kiralik')}
+                    onClick={() => {
+                      setTransactionType('kiralik');
+                      setMinPriceInput('');
+                      setMaxPriceInput('');
+                      setDealsOnly(false);
+                    }}
                   >
                     Kiralık
                   </button>
@@ -1146,6 +1317,77 @@ export function App() {
                     <option value="price_desc">Fiyat: Yüksekten Düşüğe</option>
                     {userLocation && <option value="distance_asc">Konuma En Yakın</option>}
                   </select>
+                </div>
+              </div>
+
+              <div className="budget-area-row" aria-label="Bütçe ve Alan Filtreleri">
+                <div className="budget-presets-group">
+                  {BUDGET_PRESETS[transactionType].map((preset) => {
+                    const isActive =
+                      preset.max === null
+                        ? parsedMaxPrice === null && parsedMinPrice === null
+                        : parsedMaxPrice === preset.max && parsedMinPrice === null;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        className={`radius-pill ${isActive ? 'active' : ''}`}
+                        onClick={() => {
+                          setMinPriceInput('');
+                          setMaxPriceInput(preset.max ? String(preset.max) : '');
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="budget-inputs-group">
+                  <input
+                    id="input-min-price"
+                    type="text"
+                    inputMode="numeric"
+                    className="mini-num-input"
+                    placeholder="Min ₺"
+                    aria-label="Minimum fiyat (TL)"
+                    value={minPriceInput}
+                    onChange={(e) => setMinPriceInput(e.target.value.replace(/[^\d.]/g, ''))}
+                  />
+                  <span className="range-dash">–</span>
+                  <input
+                    id="input-max-price"
+                    type="text"
+                    inputMode="numeric"
+                    className="mini-num-input"
+                    placeholder="Max ₺"
+                    aria-label="Maksimum fiyat (TL)"
+                    value={maxPriceInput}
+                    onChange={(e) => setMaxPriceInput(e.target.value.replace(/[^\d.]/g, ''))}
+                  />
+                  <select
+                    id="select-min-area"
+                    className="mini-area-select"
+                    aria-label="Minimum metrekare"
+                    value={minAreaSqm}
+                    onChange={(e) => setMinAreaSqm(Number(e.target.value))}
+                  >
+                    {MIN_AREA_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  {hasActiveAdvancedFilters && (
+                    <button
+                      type="button"
+                      className="filter-reset-pill"
+                      onClick={handleResetAdvancedFilters}
+                    >
+                      <X size={12} />
+                      <span>Temizle</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1403,6 +1645,52 @@ export function App() {
               </span>
             </div>
 
+            {marketStats.pricedCount >= 2 && (
+              <div className="market-intel-strip" aria-label="Bölge Piyasa Özeti">
+                <div className="market-stat-cell">
+                  <span>Bölge Medyan Fiyat</span>
+                  <strong>{formatPriceTRY(marketStats.medianPrice, transactionType)}</strong>
+                </div>
+                {marketStats.avgPricePerSqm !== null && (
+                  <div className="market-stat-cell">
+                    <span>Ort. Birim Fiyat</span>
+                    <strong>
+                      {new Intl.NumberFormat('tr-TR').format(marketStats.avgPricePerSqm)} ₺/m²
+                    </strong>
+                  </div>
+                )}
+                {marketStats.minPrice !== null && (
+                  <button
+                    type="button"
+                    className="market-stat-cell clickable"
+                    onClick={() => {
+                      setSortBy('price_asc');
+                      if (marketStats.minPriceListingId) {
+                        setSelectedListingId(marketStats.minPriceListingId);
+                      }
+                    }}
+                    title="En uygun fiyatlı ilanları üste sırala"
+                  >
+                    <span>En Uygun Fiyat</span>
+                    <strong>{formatPriceTRY(marketStats.minPrice, transactionType)}</strong>
+                  </button>
+                )}
+                {marketStats.dealListingIds.size > 0 && (
+                  <button
+                    id="btn-filter-deals"
+                    type="button"
+                    className={`market-deal-toggle ${dealsOnly ? 'active' : ''}`}
+                    onClick={() => setDealsOnly((prev) => !prev)}
+                  >
+                    <TrendingDown size={15} />
+                    <span>
+                      Fırsat İlanlar ({marketStats.dealListingIds.size})
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="explore-layout split-desktop">
               <div>
                 {loadingListings || scanningLive ? (
@@ -1439,6 +1727,24 @@ export function App() {
                           </button>
                         </div>
                       </>
+                    ) : hasActiveAdvancedFilters ? (
+                      <>
+                        <h3>Seçili bütçe / alan filtresine uyan ilan bulunamadı</h3>
+                        <p>
+                          Fiyat aralığını veya minimum m² filtresini gevşeterek{' '}
+                          <strong>{activeLocationLabel}</strong> ilanlarını yeniden görebilirsiniz.
+                        </p>
+                        <div className="live-portals-links" style={{ justifyContent: 'center' }}>
+                          <button
+                            type="button"
+                            className="submit-primary-btn"
+                            style={{ padding: '0 18px' }}
+                            onClick={handleResetAdvancedFilters}
+                          >
+                            Filtreleri Temizle
+                          </button>
+                        </div>
+                      </>
                     ) : (
                       <>
                         <h3>
@@ -1471,8 +1777,13 @@ export function App() {
                           listing={item}
                           isFavorite={favoriteIds.has(item.id)}
                           isSelected={selectedListingId === item.id}
+                          isCompared={compareIds.has(item.id)}
+                          dealInfo={getDealInfo(item, marketStats)}
                           canDelete={Boolean(user && item.ownerId === user.uid && !item.isSeed)}
                           onToggleFavorite={handleToggleFavorite}
+                          onToggleCompare={handleToggleCompare}
+                          onShare={handleShareListing}
+                          onOpenMortgage={(l) => setMortgageListing(l)}
                           onFocusOnMap={(l) => {
                             setSelectedListingId(l.id);
                             if (!isDesktop) {
@@ -1621,8 +1932,12 @@ export function App() {
                         listing={item}
                         isFavorite={true}
                         isSelected={false}
+                        isCompared={compareIds.has(item.id)}
                         canDelete={Boolean(item.ownerId === user.uid && !item.isSeed)}
                         onToggleFavorite={handleToggleFavorite}
+                        onToggleCompare={handleToggleCompare}
+                        onShare={handleShareListing}
+                        onOpenMortgage={(l) => setMortgageListing(l)}
                         onFocusOnMap={(l) => {
                           setSelectedListingId(l.id);
                           setActiveTab('harita');
@@ -1680,6 +1995,28 @@ export function App() {
         onTriggerAndroidInstall={handleInstallPwa}
         onShowToast={showToast}
       />
+
+      {compareList.length > 0 && (
+        <div className="floating-compare-bar" role="region" aria-label="İlan Karşılaştırma Çubuğu">
+          <button
+            id="btn-open-compare"
+            type="button"
+            className="floating-compare-main"
+            onClick={() => setShowCompareModal(true)}
+          >
+            <Scale size={16} />
+            <span>Karşılaştır ({compareList.length}/3)</span>
+          </button>
+          <button
+            type="button"
+            className="floating-compare-clear"
+            onClick={() => setCompareList([])}
+            aria-label="Karşılaştırma listesini temizle"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       <nav className="mobile-bottom-nav" aria-label="Ana Mobil Menü">
         <button
@@ -1761,6 +2098,25 @@ export function App() {
           onImportXmlFeed={handleImportXmlFeed}
           onClose={() => setShowLiveSourceModal(false)}
         />
+      )}
+
+      {showCompareModal && compareList.length > 0 && (
+        <CompareModal
+          listings={compareList}
+          onRemove={(id) => {
+            setCompareList((prev) => {
+              const next = prev.filter((item) => item.id !== id);
+              if (next.length === 0) setShowCompareModal(false);
+              return next;
+            });
+          }}
+          onClearAll={() => setCompareList([])}
+          onClose={() => setShowCompareModal(false)}
+        />
+      )}
+
+      {mortgageListing && (
+        <MortgageModal listing={mortgageListing} onClose={() => setMortgageListing(null)} />
       )}
 
       {toast && (
