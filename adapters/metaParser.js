@@ -182,7 +182,55 @@ export function normalizeSearchHit(hit, ctx, idx) {
   };
 }
 
-export async function searchViaSerper(apiKey, ctx) {
+export function canonicalizeUrlKey(rawUrl = '') {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase().replace(/^(?:www\.|m\.)/, '');
+    const pathname = u.pathname.replace(/\/+$/, '').toLowerCase();
+    return `${host}${pathname}`;
+  } catch {
+    return String(rawUrl).trim().toLowerCase();
+  }
+}
+
+export function isLikelyIndividualListing(url = '') {
+  const lower = String(url).toLowerCase();
+  return (
+    /\/ilan\//.test(lower) ||
+    /\/detay/.test(lower) ||
+    /\/portfoy\//.test(lower) ||
+    /-\d{6,}(?:\/|$|\?)/.test(lower) ||
+    /\/\d{6,}(?:\/|$|\?)/.test(lower)
+  );
+}
+
+export function mergeDedupeListings(existing = [], incoming = []) {
+  const byKey = new Map();
+  for (const item of existing) {
+    if (!item?.sourceUrl) continue;
+    byKey.set(canonicalizeUrlKey(item.sourceUrl), item);
+  }
+  for (const item of incoming) {
+    if (!item?.sourceUrl) continue;
+    const key = canonicalizeUrlKey(item.sourceUrl);
+    if (!byKey.has(key)) {
+      byKey.set(key, item);
+    }
+  }
+  const merged = Array.from(byKey.values());
+  // Prioritize individual listing pages over generic portal category pages
+  merged.sort((a, b) => {
+    const aInd = isLikelyIndividualListing(a.sourceUrl) ? 1 : 0;
+    const bInd = isLikelyIndividualListing(b.sourceUrl) ? 1 : 0;
+    if (aInd !== bInd) return bInd - aInd;
+    const aPrice = typeof a.price === 'number' && a.price > 0 ? 1 : 0;
+    const bPrice = typeof b.price === 'number' && b.price > 0 ? 1 : 0;
+    return bPrice - aPrice;
+  });
+  return merged;
+}
+
+function buildSearchTerms(ctx) {
   const txWord = ctx.transactionType === 'kiralik' ? 'kiralık' : 'satılık';
   const typeWord =
     ctx.propertyType === 'villa'
@@ -196,14 +244,36 @@ export async function searchViaSerper(apiKey, ctx) {
       : 'daire';
   const roomWord = ctx.rooms && ctx.rooms !== 'all' ? ` ${ctx.rooms}` : '';
   const loc = [ctx.city, ctx.district].filter(Boolean).join(' ');
+  return { txWord, typeWord, roomWord, loc };
+}
 
-  const queries = [
-    `(site:hepsiemlak.com OR site:emlakjet.com) ${loc} ${txWord} ${typeWord}${roomWord} TL`,
-    `(site:sahibinden.com OR site:remax.com.tr OR site:turyap.com.tr OR site:emlak24.com) ${loc} ${txWord} ${typeWord}${roomWord} TL`,
+export async function searchViaSerper(apiKey, ctx, mode = 'standard') {
+  const { txWord, typeWord, roomWord, loc } = buildSearchTerms(ctx);
+
+  const standardSpecs = [
+    { q: `site:sahibinden.com ${loc} ${txWord} ${typeWord}${roomWord} TL`, page: 1 },
+    { q: `site:hepsiemlak.com ${loc} ${txWord} ${typeWord}${roomWord} TL`, page: 1 },
+    { q: `site:emlakjet.com ${loc} ${txWord} ${typeWord}${roomWord} TL`, page: 1 },
+    {
+      q: `(site:remax.com.tr OR site:turyap.com.tr OR site:cb.com.tr OR site:emlak24.com) ${loc} ${txWord} ${typeWord}${roomWord} TL`,
+      page: 1,
+    },
   ];
 
-  const responses = await Promise.all(
-    queries.map(async (q) => {
+  const deepSpecs = [
+    { q: `site:emlakjet.com ${loc} ${txWord} ${typeWord}${roomWord} TL`, page: 2 },
+    { q: `site:hepsiemlak.com ${loc} ${txWord} ${typeWord}${roomWord} TL`, page: 2 },
+    { q: `site:sahibinden.com ${loc} ${txWord} ${typeWord}${roomWord} TL`, page: 2 },
+    {
+      q: `(site:emlakjet.com OR site:hepsiemlak.com OR site:sahibinden.com) ${loc} ${txWord} ${typeWord} 2+1 3+1 site içi TL`,
+      page: 1,
+    },
+  ];
+
+  const specs = mode === 'deep' ? deepSpecs : standardSpecs;
+
+  const settled = await Promise.allSettled(
+    specs.map(async (spec) => {
       const resp = await fetch('https://google.serper.dev/search', {
         method: 'POST',
         headers: {
@@ -211,11 +281,13 @@ export async function searchViaSerper(apiKey, ctx) {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          q,
+          q: spec.q,
           gl: 'tr',
           hl: 'tr',
           num: 20,
+          page: spec.page,
         }),
+        signal: AbortSignal.timeout(12000),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -225,18 +297,20 @@ export async function searchViaSerper(apiKey, ctx) {
     })
   );
 
-  const merged = responses.flat();
-  const seen = new Set();
-  const normalized = [];
+  const succeeded = settled.filter((r) => r.status === 'fulfilled');
+  if (succeeded.length === 0) {
+    const firstErr = settled.find((r) => r.status === 'rejected');
+    throw firstErr?.reason || new Error('Serper API isteği başarısız oldu.');
+  }
 
-  for (let i = 0; i < merged.length; i++) {
-    const row = merged[i];
-    const url = row?.link;
-    if (!url || seen.has(url)) continue;
-    seen.add(url);
+  const mergedRows = succeeded.flatMap((r) => r.value);
+  const normalized = [];
+  for (let i = 0; i < mergedRows.length; i++) {
+    const row = mergedRows[i];
+    if (!row?.link) continue;
     const item = normalizeSearchHit(
       {
-        url,
+        url: row.link,
         title: row.title,
         snippet: row.snippet,
         date: row.date,
@@ -248,54 +322,127 @@ export async function searchViaSerper(apiKey, ctx) {
     if (item) normalized.push(item);
   }
 
-  return normalized;
+  return mergeDedupeListings([], normalized);
 }
 
-export async function searchViaTavily(apiKey, ctx) {
-  const txWord = ctx.transactionType === 'kiralik' ? 'kiralık' : 'satılık';
-  const typeWord =
-    ctx.propertyType === 'villa'
-      ? 'villa'
-      : ctx.propertyType === 'mustakil-ev'
-      ? 'müstakil ev'
-      : ctx.propertyType === 'rezidans'
-      ? 'rezidans'
-      : ctx.propertyType === 'dubleks'
-      ? 'dubleks'
-      : 'daire';
-  const roomWord = ctx.rooms && ctx.rooms !== 'all' ? ` ${ctx.rooms}` : '';
-  const loc = [ctx.city, ctx.district].filter(Boolean).join(' ');
+export async function searchViaTavily(apiKey, ctx, mode = 'standard') {
+  const { txWord, typeWord, roomWord, loc } = buildSearchTerms(ctx);
+  const allMajor = ['emlakjet.com', 'hepsiemlak.com', 'sahibinden.com'];
+  const agencies = ['remax.com.tr', 'turyap.com.tr', 'cb.com.tr', 'emlak24.com'];
 
-  const resp = await fetch('https://api.tavily.com/search', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+  const standardSpecs = [
+    {
+      query: `${loc} ${txWord} ${typeWord}${roomWord} ilan TL`,
+      include_domains: ['emlakjet.com'],
     },
-    body: JSON.stringify({
-      query: `${loc} ${txWord} ${typeWord}${roomWord} fiyat TL`,
-      max_results: 20,
-      search_depth: 'basic',
-      include_domains: META_PORTALS.map((p) => p.host),
-    }),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    throw new Error(data?.detail?.error || data?.error || `Tavily API hatası (${resp.status})`);
+    {
+      query: `${loc} ${txWord} ${typeWord}${roomWord} TL`,
+      include_domains: ['hepsiemlak.com'],
+    },
+    {
+      query: `${loc} ${txWord} ${typeWord}${roomWord} ilan TL`,
+      include_domains: ['sahibinden.com'],
+    },
+    {
+      query: `${loc} ${txWord} ${typeWord}${roomWord} TL`,
+      include_domains: agencies,
+    },
+    {
+      query:
+        ctx.rooms && ctx.rooms !== 'all'
+          ? `${loc} ${txWord} ${typeWord} ${ctx.rooms} site içi balkonlu TL`
+          : `${loc} ${txWord} ${typeWord} 2+1 3+1 ilan TL`,
+      include_domains: allMajor,
+    },
+  ];
+
+  const deepSpecs =
+    ctx.rooms && ctx.rooms !== 'all'
+      ? [
+          {
+            query: `${loc} ${txWord} ${typeWord} ${ctx.rooms} yeni bina asansörlü TL`,
+            include_domains: ['emlakjet.com'],
+          },
+          {
+            query: `${loc} ${txWord} ${typeWord} ${ctx.rooms} krediye uygun TL`,
+            include_domains: ['hepsiemlak.com'],
+          },
+          {
+            query: `${loc} ${txWord} ${typeWord} ${ctx.rooms} sahibinden TL`,
+            include_domains: ['sahibinden.com'],
+          },
+          {
+            query: `${loc} ${txWord} ${typeWord} ${ctx.rooms} metro metrobüs yakın TL`,
+            include_domains: [...allMajor, ...agencies],
+          },
+          {
+            query: `${loc} ${txWord} ${typeWord} ${ctx.rooms} fırsat acil TL`,
+            include_domains: [...allMajor, ...agencies],
+          },
+        ]
+      : [
+          {
+            query: `${loc} ${txWord} ${typeWord} 1+1 ilan TL`,
+            include_domains: allMajor,
+          },
+          {
+            query: `${loc} ${txWord} ${typeWord} 2+1 ilan TL`,
+            include_domains: allMajor,
+          },
+          {
+            query: `${loc} ${txWord} ${typeWord} 3+1 ilan TL`,
+            include_domains: allMajor,
+          },
+          {
+            query: `${loc} ${txWord} ${typeWord} 4+1 dubleks ilan TL`,
+            include_domains: allMajor,
+          },
+          {
+            query: `${loc} ${txWord} ${typeWord} sıfır site içi yeni bina TL`,
+            include_domains: [...allMajor, ...agencies],
+          },
+        ];
+
+  const specs = mode === 'deep' ? deepSpecs : standardSpecs;
+
+  const settled = await Promise.allSettled(
+    specs.map(async (spec) => {
+      const resp = await fetch('https://api.tavily.com/search', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          query: spec.query,
+          max_results: 20,
+          search_depth: 'basic',
+          include_domains: spec.include_domains,
+        }),
+        signal: AbortSignal.timeout(14000),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.detail?.error || data?.error || `Tavily API hatası (${resp.status})`);
+      }
+      return Array.isArray(data?.results) ? data.results : [];
+    })
+  );
+
+  const succeeded = settled.filter((r) => r.status === 'fulfilled');
+  if (succeeded.length === 0) {
+    const firstErr = settled.find((r) => r.status === 'rejected');
+    throw firstErr?.reason || new Error('Tavily API isteği başarısız oldu.');
   }
 
-  const rows = Array.isArray(data?.results) ? data.results : [];
-  const seen = new Set();
+  const mergedRows = succeeded.flatMap((r) => r.value);
   const normalized = [];
-
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const url = row?.url;
-    if (!url || seen.has(url)) continue;
-    seen.add(url);
+  for (let i = 0; i < mergedRows.length; i++) {
+    const row = mergedRows[i];
+    if (!row?.url) continue;
     const item = normalizeSearchHit(
       {
-        url,
+        url: row.url,
         title: row.title,
         content: row.content,
         date: row.published_date,
@@ -306,7 +453,7 @@ export async function searchViaTavily(apiKey, ctx) {
     if (item) normalized.push(item);
   }
 
-  return normalized;
+  return mergeDedupeListings([], normalized);
 }
 
 function readXmlTag(block, tagNames) {

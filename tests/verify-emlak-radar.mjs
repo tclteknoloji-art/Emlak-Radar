@@ -8,7 +8,9 @@ import {
   slugifyTr,
 } from '../adapters/portals.js';
 import {
+  canonicalizeUrlKey,
   detectMetaPortal,
+  mergeDedupeListings,
   parseAreaSqm,
   parseRooms,
   parseTurkishPriceTRY,
@@ -124,4 +126,19 @@ assert.equal(xmlResult.accepted.length, 1);
 assert.equal(xmlResult.rejected, 1);
 assert.equal(xmlResult.accepted[0].price, 5150000);
 
-console.log(`ALL QA CHECKS PASSED! (Live 7-portal meta-search, XML feed parser, ${cities.length} Turkish provinces, residential-only guard, PWA verified.)`);
+// 7. Canonical URL deduplication & individual listing prioritization
+assert.equal(
+  canonicalizeUrlKey('https://www.emlakjet.com/ilan/test-daire-123456/'),
+  canonicalizeUrlKey('https://emlakjet.com/ilan/test-daire-123456')
+);
+const merged = mergeDedupeListings(
+  [{ id: '1', sourceUrl: 'https://www.cb.com.tr/avcilar-satilik/daire', price: 3000000 }],
+  [
+    { id: '2', sourceUrl: 'https://www.emlakjet.com/ilan/avcilar-daire-19100888', price: 5000000 },
+    { id: '3', sourceUrl: 'https://emlakjet.com/ilan/avcilar-daire-19100888/', price: 5000000 },
+  ]
+);
+assert.equal(merged.length, 2, 'Expected www/non-www duplicate to merge');
+assert.equal(merged[0].id, '2', 'Expected individual listing URL to sort ahead of category page');
+
+console.log(`ALL QA CHECKS PASSED! (Live 7-portal parallel/deep search, dedupe, XML feed parser, ${cities.length} Turkish provinces, residential-only guard, PWA verified.)`);

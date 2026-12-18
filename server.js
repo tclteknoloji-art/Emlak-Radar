@@ -12,6 +12,7 @@ import {
   slugifyTr,
 } from './adapters/portals.js';
 import {
+  mergeDedupeListings,
   parseXmlRealEstateFeed,
   searchViaSerper,
   searchViaTavily,
@@ -436,6 +437,8 @@ app.post('/api/admin/clear-cache', requireAdmin, async (_req, res) => {
   }
 });
 
+const LIVE_CACHE_VERSION = 2;
+
 app.post('/api/live-search', async (req, res) => {
   const transactionType = req.body?.transactionType === 'kiralik' ? 'kiralik' : 'satilik';
   const city = String(req.body?.city || '').trim().slice(0, 60);
@@ -444,6 +447,7 @@ app.post('/api/live-search', async (req, res) => {
   const rooms = String(req.body?.rooms || 'all').trim().slice(0, 16);
   const lat = Number(req.body?.lat);
   const lng = Number(req.body?.lng);
+  const deepScan = Boolean(req.body?.deepScan);
 
   // Only verified admin can bypass the 6-hour shared cache (protects free quota)
   let forceRefresh = false;
@@ -471,20 +475,32 @@ app.post('/api/live-search', async (req, res) => {
   ).slice(0, 120);
 
   // 1. Check 6-hour Firestore shared search cache first (0 API credits spent!)
+  let existingCachedListings = [];
+  let hasValidStandardCache = false;
   if (!forceRefresh) {
     try {
       const cacheSnap = await adminDb.collection('searchCache').doc(cacheKey).get();
       if (cacheSnap.exists) {
         const cached = cacheSnap.data();
         const ageMs = Date.now() - Number(cached?.updatedAtMs || 0);
-        if (ageMs < CACHE_TTL_MS && Array.isArray(cached?.listings) && cached.listings.length > 0) {
-          return res.json({
-            configured: true,
-            listings: cached.listings,
-            cached: true,
-            provider: cached.provider || cfg.primaryProvider,
-            updatedAt: cached.updatedAt,
-          });
+        const isFreshV2 =
+          cached?.cacheVersion === LIVE_CACHE_VERSION &&
+          ageMs < CACHE_TTL_MS &&
+          Array.isArray(cached?.listings) &&
+          cached.listings.length > 0;
+        if (isFreshV2) {
+          existingCachedListings = cached.listings;
+          hasValidStandardCache = true;
+          if (!deepScan || cached.isDeep === true) {
+            return res.json({
+              configured: true,
+              listings: cached.listings,
+              cached: true,
+              isDeep: Boolean(cached.isDeep),
+              provider: cached.provider || cfg.primaryProvider,
+              updatedAt: cached.updatedAt,
+            });
+          }
         }
       }
     } catch {
@@ -497,6 +513,7 @@ app.post('/api/live-search', async (req, res) => {
       configured: false,
       listings: [],
       cached: false,
+      isDeep: false,
       message: 'Canlı çoklu-site taraması henüz etkinleştirilmedi.',
     });
   }
@@ -514,18 +531,33 @@ app.post('/api/live-search', async (req, res) => {
   let lastErr = null;
   for (const entry of providerQueue) {
     try {
-      const listings =
+      const runMode = (m) =>
         entry.id === 'tavily'
-          ? await searchViaTavily(entry.key, ctx)
-          : await searchViaSerper(entry.key, ctx);
+          ? searchViaTavily(entry.key, ctx, m)
+          : searchViaSerper(entry.key, ctx, m);
+
+      let freshListings = [];
+      if (deepScan && hasValidStandardCache) {
+        // Already have wave 1 cached; only run wave 2 and merge!
+        const deepWave = await runMode('deep');
+        freshListings = mergeDedupeListings(existingCachedListings, deepWave);
+      } else if (deepScan) {
+        // Run both waves in parallel and merge!
+        const [stdWave, deepWave] = await Promise.all([runMode('standard'), runMode('deep')]);
+        freshListings = mergeDedupeListings(stdWave, deepWave);
+      } else {
+        freshListings = await runMode('standard');
+      }
 
       const updatedAt = new Date().toISOString();
-      if (listings.length > 0) {
+      if (freshListings.length > 0) {
         await adminDb
           .collection('searchCache')
           .doc(cacheKey)
           .set({
-            listings,
+            cacheVersion: LIVE_CACHE_VERSION,
+            isDeep: deepScan,
+            listings: freshListings,
             provider: entry.id,
             updatedAt,
             updatedAtMs: Date.now(),
@@ -535,8 +567,9 @@ app.post('/api/live-search', async (req, res) => {
 
       return res.json({
         configured: true,
-        listings,
+        listings: freshListings,
         cached: false,
+        isDeep: deepScan,
         provider: entry.id,
         updatedAt,
       });

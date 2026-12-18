@@ -87,9 +87,11 @@ export function App() {
   const [scanningLive, setScanningLive] = useState(false);
   const [liveMetaInfo, setLiveMetaInfo] = useState<{
     cached: boolean;
+    isDeep: boolean;
     provider: string;
     count: number;
   } | null>(null);
+  const [deepScanning, setDeepScanning] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [serverLiveConfigured, setServerLiveConfigured] = useState<boolean | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -418,6 +420,19 @@ export function App() {
     sortBy,
   ]);
 
+  const portalCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of allListings) {
+      if (item.transactionType !== transactionType) continue;
+      if (!item.isLiveMeta && citySlug !== 'all' && item.citySlug !== citySlug) continue;
+      if (!item.isLiveMeta && districtSlug !== 'all' && item.districtSlug !== districtSlug) continue;
+      if (propertyType !== 'all' && item.propertyType !== propertyType) continue;
+      if (roomFilter !== 'all' && item.rooms !== roomFilter) continue;
+      counts[item.portal] = (counts[item.portal] || 0) + 1;
+    }
+    return counts;
+  }, [allListings, transactionType, citySlug, districtSlug, propertyType, roomFilter]);
+
   const mapCamera = useMemo(() => {
     if (selectedListingId) {
       const target = filteredListings.find((l) => l.id === selectedListingId);
@@ -740,7 +755,11 @@ export function App() {
     };
   }, [user]);
 
-  async function runLiveMetaSearch(opts?: { forceRefresh?: boolean; silent?: boolean }) {
+  async function runLiveMetaSearch(opts?: {
+    forceRefresh?: boolean;
+    deepScan?: boolean;
+    silent?: boolean;
+  }) {
     const targetCity =
       selectedCity?.name ||
       (userLocation && detectedLocation ? detectedLocation.city.name : 'İstanbul');
@@ -759,7 +778,12 @@ export function App() {
       DEFAULT_CENTER.lng;
 
     const reqId = ++liveSearchReqIdRef.current;
-    setScanningLive(true);
+    const isExpanding = Boolean(opts?.deepScan && liveListings.length > 0);
+    if (isExpanding) {
+      setDeepScanning(true);
+    } else {
+      setScanningLive(true);
+    }
     setLiveError(null);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -779,6 +803,7 @@ export function App() {
           rooms: roomFilter,
           lat: anchorLat,
           lng: anchorLng,
+          deepScan: Boolean(opts?.deepScan),
           forceRefresh: Boolean(opts?.forceRefresh && isAdmin),
         }),
       });
@@ -808,6 +833,7 @@ export function App() {
       setLiveListings(found);
       setLiveMetaInfo({
         cached: Boolean(data.cached),
+        isDeep: Boolean(data.isDeep),
         provider: data.provider || 'live',
         count: found.length,
       });
@@ -826,6 +852,7 @@ export function App() {
     } finally {
       if (reqId === liveSearchReqIdRef.current) {
         setScanningLive(false);
+        setDeepScanning(false);
       }
     }
   }
@@ -1133,6 +1160,7 @@ export function App() {
                   </button>
                   {(Object.keys(PORTAL_META) as PortalId[]).map((pid) => {
                     const meta = PORTAL_META[pid];
+                    const count = portalCounts[pid] || 0;
                     return (
                       <button
                         key={pid}
@@ -1141,7 +1169,10 @@ export function App() {
                         onClick={() => setPortalFilter(pid)}
                       >
                         <span className="portal-dot" style={{ background: meta.accent }} />
-                        <span>{meta.label}</span>
+                        <span>
+                          {meta.label}
+                          {count > 0 ? ` (${count})` : ''}
+                        </span>
                       </button>
                     );
                   })}
@@ -1432,25 +1463,51 @@ export function App() {
                     )}
                   </div>
                 ) : (
-                  <div className="listings-grid">
-                    {filteredListings.map((item) => (
-                      <ListingCard
-                        key={item.id}
-                        listing={item}
-                        isFavorite={favoriteIds.has(item.id)}
-                        isSelected={selectedListingId === item.id}
-                        canDelete={Boolean(user && item.ownerId === user.uid && !item.isSeed)}
-                        onToggleFavorite={handleToggleFavorite}
-                        onFocusOnMap={(l) => {
-                          setSelectedListingId(l.id);
-                          if (!isDesktop) {
-                            setActiveTab('harita');
-                          }
-                        }}
-                        onDelete={handleDeleteOwnListing}
-                      />
-                    ))}
-                  </div>
+                  <>
+                    <div className="listings-grid">
+                      {filteredListings.map((item) => (
+                        <ListingCard
+                          key={item.id}
+                          listing={item}
+                          isFavorite={favoriteIds.has(item.id)}
+                          isSelected={selectedListingId === item.id}
+                          canDelete={Boolean(user && item.ownerId === user.uid && !item.isSeed)}
+                          onToggleFavorite={handleToggleFavorite}
+                          onFocusOnMap={(l) => {
+                            setSelectedListingId(l.id);
+                            if (!isDesktop) {
+                              setActiveTab('harita');
+                            }
+                          }}
+                          onDelete={handleDeleteOwnListing}
+                        />
+                      ))}
+                    </div>
+
+                    {serverLiveConfigured && !liveMetaInfo?.isDeep && (
+                      <div className="deep-scan-footer">
+                        <button
+                          id="btn-deep-scan-more"
+                          type="button"
+                          className="submit-primary-btn"
+                          style={{ padding: '0 22px', width: '100%', maxWidth: 420 }}
+                          disabled={deepScanning || scanningLive}
+                          onClick={() => runLiveMetaSearch({ deepScan: true })}
+                        >
+                          <RefreshCw size={16} className={deepScanning ? 'spin-icon' : ''} />
+                          <span>
+                            {deepScanning
+                              ? 'Daha Fazla İlan Taranıyor (1+1, 2+1, 3+1, 4+1)...'
+                              : 'Daha Fazla İlan Yükle (Derin Tarama)'}
+                          </span>
+                        </button>
+                        <p className="deep-scan-hint">
+                          Tüm oda tipleri ve portallarda ek tarama yaparak mevcut listeye yeni
+                          ilanlar ekler.
+                        </p>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
