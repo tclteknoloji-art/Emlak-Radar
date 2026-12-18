@@ -56,6 +56,7 @@ import {
 import { ListingCard } from './components/ListingCard';
 import { RadarMap } from './components/RadarMap';
 import { AddListingModal } from './components/AddListingModal';
+import { InstallAppSection } from './components/InstallAppSection';
 
 const TURKEY_CITIES = turkeyCitiesRaw as CityItem[];
 const DEFAULT_CENTER = { lat: 40.9854, lng: 29.0279 }; // Kadıköy, İstanbul
@@ -99,6 +100,14 @@ export function App() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const nav = window.navigator as Navigator & { standalone?: boolean };
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      Boolean(nav.standalone)
+    );
+  });
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1080px)').matches : false
   );
@@ -120,14 +129,23 @@ export function App() {
     }, 3200);
   };
 
-  // Capture PWA beforeinstallprompt
+  // Capture PWA beforeinstallprompt and appinstalled
   useEffect(() => {
-    const handler = (e: Event) => {
+    const onBeforeInstall = (e: Event) => {
       e.preventDefault();
       setInstallPrompt(e as BeforeInstallPromptEvent);
     };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      setIsStandalone(true);
+      showToast('Emlak Radarı ana ekrana eklendi!');
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
   }, []);
 
   // Fast initial Firestore fetch via /api/listings + realtime Firestore Web SDK listener
@@ -578,14 +596,17 @@ export function App() {
     }
   }
 
-  async function handleInstallPwa() {
-    if (!installPrompt) return;
+  async function handleInstallPwa(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
+    if (!installPrompt) return 'unavailable';
     await installPrompt.prompt();
     const choice = await installPrompt.userChoice;
     if (choice.outcome === 'accepted') {
       setInstallPrompt(null);
+      setIsStandalone(true);
       showToast('Emlak Radarı ana ekrana eklendi!');
+      return 'accepted';
     }
+    return 'dismissed';
   }
 
   const favoriteListings = useMemo(() => {
@@ -1110,6 +1131,13 @@ export function App() {
           </section>
         )}
       </main>
+
+      <InstallAppSection
+        canPromptInstall={Boolean(installPrompt)}
+        isStandalone={isStandalone}
+        onTriggerAndroidInstall={handleInstallPwa}
+        onShowToast={showToast}
+      />
 
       <nav className="mobile-bottom-nav" aria-label="Ana Mobil Menü">
         <button

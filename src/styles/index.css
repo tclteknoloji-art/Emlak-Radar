@@ -1363,8 +1363,217 @@ a {
   white-space: nowrap;
 }
 
+/* Bottom PWA Install Footer (Android & Apple) */
+.pwa-install-footer {
+  max-width: 1400px;
+  width: 100%;
+  margin: 26px auto 12px;
+  padding: 0 16px;
+}
+
+.pwa-install-card {
+  background: linear-gradient(135deg, #0f172a 0%, #16243b 100%);
+  color: #ffffff;
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: var(--shadow-md);
+}
+
+.pwa-install-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  font-size: 0.74rem;
+  font-weight: 700;
+  width: fit-content;
+  margin-bottom: 8px;
+}
+
+.pwa-install-copy h2 {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.pwa-install-copy p {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.pwa-install-buttons {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.pwa-platform-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 15px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.pwa-platform-btn:hover {
+  transform: translateY(-1px);
+}
+
+.pwa-platform-btn.android {
+  background: #059669;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.pwa-platform-btn.android:hover {
+  background: #047857;
+}
+
+.pwa-platform-btn.apple {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #0f172a;
+}
+
+.pwa-platform-btn.apple:hover {
+  background: #f1f5f9;
+}
+
+.pwa-platform-btn.installed {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(110, 231, 183, 0.5);
+  color: #ecfdf5;
+}
+
+.pwa-btn-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pwa-btn-text strong {
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.pwa-btn-text span {
+  font-size: 0.76rem;
+  opacity: 0.85;
+}
+
+.install-steps-list {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.install-steps-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+}
+
+.step-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--ink-primary);
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.install-steps-list strong {
+  display: block;
+  font-size: 0.88rem;
+  margin-bottom: 3px;
+}
+
+.install-steps-list p {
+  margin: 0;
+  font-size: 0.81rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.inline-icon {
+  vertical-align: -2px;
+  margin: 0 2px;
+}
+
+.install-guide-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.copy-url-btn {
+  height: 44px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 420px) {
+  .top-header {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .brand-text h1 {
+    font-size: 0.96rem;
+  }
+
+  .install-pwa-btn,
+  .auth-pill-btn,
+  .add-listing-btn {
+    padding: 0 9px;
+    font-size: 0.75rem;
+  }
+}
+
 /* Responsive Desktop Layout */
 @media (min-width: 720px) {
+  .pwa-install-card {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 22px 26px;
+  }
+
+  .pwa-install-buttons {
+    grid-template-columns: repeat(2, minmax(220px, 1fr));
+    flex-shrink: 0;
+  }
+
   .filter-controls-row {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
