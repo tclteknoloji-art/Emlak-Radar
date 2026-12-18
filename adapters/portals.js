@@ -121,12 +121,13 @@ export function buildPortalSearchUrls({
   districtSlug = '',
   propertyType = 'all',
   sortBy = 'date_desc',
+  rooms = 'all',
 } = {}) {
   const tx = transactionType === 'kiralik' ? 'kiralik' : 'satilik';
   const city = slugifyTr(citySlug);
   const district = slugifyTr(districtSlug);
+  const cleanRooms = rooms && rooms !== 'all' ? String(rooms).trim() : '';
 
-  // Sahibinden sorting params: date_desc, date_asc, price_asc, price_desc
   const shSortMap = {
     date_desc: 'date_desc',
     date_asc: 'date_asc',
@@ -144,14 +145,18 @@ export function buildPortalSearchUrls({
       : `${tx}-daire`;
   const shLoc = city ? (district ? `/${city}-${district}` : `/${city}`) : '';
   const sahibindenUrl = `https://www.sahibinden.com/${shCategory}${shLoc}?sorting=${shSortMap[sortBy] || 'date_desc'}`;
+  const sahibindenMapUrl = `https://www.sahibinden.com/haritada-ara/${shCategory}${shLoc}`;
 
-  // Hepsiemlak URL structure
-  const heCategory =
+  const heCategoryBase =
     propertyType === 'villa'
       ? 'villa'
       : propertyType === 'mustakil-ev'
       ? 'mustakil-ev'
       : 'daire';
+  const heCategory =
+    heCategoryBase === 'daire' && cleanRooms
+      ? `daire-${cleanRooms.replace('+', '-')}`
+      : heCategoryBase;
   const heSortMap = {
     date_desc: 'sortField=UPDATED_DATE&sortDirection=DESC',
     date_asc: 'sortField=UPDATED_DATE&sortDirection=ASC',
@@ -168,7 +173,6 @@ export function buildPortalSearchUrls({
     : tx;
   const hepsiemlakUrl = `https://www.hepsiemlak.com/${heLocPrefix}/${heCategory}?${heSortMap[sortBy] || heSortMap.date_desc}`;
 
-  // Emlakjet URL structure
   const ejCategory =
     propertyType === 'villa'
       ? `${tx}-villa`
@@ -184,8 +188,8 @@ export function buildPortalSearchUrls({
     distance_asc: 'siralama=4',
   };
   const emlakjetUrl = `https://www.emlakjet.com/${ejCategory}${ejLoc}/?${ejSortMap[sortBy] || ejSortMap.date_desc}`;
+  const emlakjetMapUrl = `https://www.emlakjet.com/harita/${ejCategory}${ejLoc}/`;
 
-  // Emlak24 URL structure
   const e24Params = new URLSearchParams({
     kind: 'residential',
     deal: tx === 'kiralik' ? 'rent' : 'sale',
@@ -195,9 +199,9 @@ export function buildPortalSearchUrls({
   const emlak24Url = `https://emlak24.com/tr/listings?${e24Params.toString()}`;
 
   return [
-    { ...PORTALS.sahibinden, url: sahibindenUrl },
+    { ...PORTALS.sahibinden, url: sahibindenUrl, mapUrl: sahibindenMapUrl },
     { ...PORTALS.hepsiemlak, url: hepsiemlakUrl },
-    { ...PORTALS.emlakjet, url: emlakjetUrl },
+    { ...PORTALS.emlakjet, url: emlakjetUrl, mapUrl: emlakjetMapUrl },
     { ...PORTALS.emlak24, url: emlak24Url },
   ];
 }

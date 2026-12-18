@@ -105,16 +105,26 @@ export function detectPortalFromUrlClient(rawUrl: string): PortalId | null {
   }
 }
 
+export const ROOM_OPTIONS: { value: string; label: string }[] = [
+  { value: 'all', label: 'Tüm Odalar' },
+  { value: '1+1', label: '1+1' },
+  { value: '2+1', label: '2+1' },
+  { value: '3+1', label: '3+1' },
+  { value: '4+1', label: '4+1' },
+];
+
 export function buildPortalLinks(params: {
   transactionType: TransactionType;
   citySlug: string;
   districtSlug: string;
   propertyType: 'all' | PropertyType;
   sortBy: SortOption;
+  rooms?: string;
 }): PortalLink[] {
   const tx = params.transactionType;
   const city = slugifyTr(params.citySlug);
   const district = slugifyTr(params.districtSlug);
+  const rooms = params.rooms && params.rooms !== 'all' ? params.rooms : '';
 
   const shSort: Record<SortOption, string> = {
     date_desc: 'date_desc',
@@ -133,12 +143,16 @@ export function buildPortalLinks(params: {
       : `${tx}-daire`;
   const shLoc = city ? (district ? `/${city}-${district}` : `/${city}`) : '';
 
-  const heCategory =
+  const heCategoryBase =
     params.propertyType === 'villa'
       ? 'villa'
       : params.propertyType === 'mustakil-ev'
       ? 'mustakil-ev'
       : 'daire';
+  const heCategory =
+    heCategoryBase === 'daire' && rooms
+      ? `daire-${rooms.replace('+', '-')}`
+      : heCategoryBase;
   const heSort: Record<SortOption, string> = {
     date_desc: 'sortField=UPDATED_DATE&sortDirection=DESC',
     date_asc: 'sortField=UPDATED_DATE&sortDirection=ASC',
@@ -180,6 +194,7 @@ export function buildPortalLinks(params: {
     {
       ...PORTAL_META.sahibinden,
       url: `https://www.sahibinden.com/${shCategory}${shLoc}?sorting=${shSort[params.sortBy]}`,
+      mapUrl: `https://www.sahibinden.com/haritada-ara/${shCategory}${shLoc}`,
     },
     {
       ...PORTAL_META.hepsiemlak,
@@ -188,6 +203,7 @@ export function buildPortalLinks(params: {
     {
       ...PORTAL_META.emlakjet,
       url: `https://www.emlakjet.com/${ejCategory}${ejLoc}/?${ejSort[params.sortBy]}`,
+      mapUrl: `https://www.emlakjet.com/harita/${ejCategory}${ejLoc}/`,
     },
     {
       ...PORTAL_META.emlak24,

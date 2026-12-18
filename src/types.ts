@@ -83,4 +83,5 @@ export interface PortalLink {
   badgeBg: string;
   badgeText: string;
   url: string;
+  mapUrl?: string;
 }

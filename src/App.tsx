@@ -56,6 +56,7 @@ import {
   haversineKm,
   PORTAL_META,
   PROPERTY_TYPE_OPTIONS,
+  ROOM_OPTIONS,
 } from './utils/portals';
 import { ListingCard } from './components/ListingCard';
 import { RadarMap } from './components/RadarMap';
@@ -89,6 +90,7 @@ export function App() {
   const [citySlug, setCitySlug] = useState<string>('all');
   const [districtSlug, setDistrictSlug] = useState<string>('all');
   const [propertyType, setPropertyType] = useState<'all' | PropertyType>('all');
+  const [roomFilter, setRoomFilter] = useState<string>('all');
   const [portalFilter, setPortalFilter] = useState<'all' | PortalId>('all');
   const [sortBy, setSortBy] = useState<SortOption>('date_desc');
   const [searchText, setSearchText] = useState('');
@@ -164,27 +166,27 @@ export function App() {
     fetch('/api/listings')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!active || !data?.listings?.length) return;
-        setListings((prev) => (prev.length === 0 ? (data.listings as Listing[]) : prev));
+        if (!active || !Array.isArray(data?.listings)) return;
+        const realOnly = (data.listings as Listing[]).filter((d) => !d.isSeed);
+        setListings(realOnly);
         setLoadingListings(false);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setLoadingListings(false);
+      });
 
     const unsub = onSnapshot(
       collection(db, 'listings'),
       (snap) => {
-        const docs: Listing[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Listing, 'id'>),
-        }));
-        if (docs.length > 0) {
-          setListings(docs);
-          setLoadingListings(false);
-          setFirestoreError(null);
-        } else if (!bootstrapTriggeredRef.current) {
-          bootstrapTriggeredRef.current = true;
-          fetch('/api/bootstrap', { method: 'POST' }).catch(() => {});
-        }
+        const docs: Listing[] = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<Listing, 'id'>),
+          }))
+          .filter((d) => !d.isSeed);
+        setListings(docs);
+        setLoadingListings(false);
+        setFirestoreError(null);
       },
       (err) => {
         setLoadingListings(false);
@@ -310,8 +312,18 @@ export function App() {
       districtSlug: effectiveDistrictSlug,
       propertyType,
       sortBy,
+      rooms: roomFilter,
     });
-  }, [transactionType, citySlug, districtSlug, propertyType, sortBy, userLocation, detectedLocation]);
+  }, [
+    transactionType,
+    citySlug,
+    districtSlug,
+    propertyType,
+    sortBy,
+    roomFilter,
+    userLocation,
+    detectedLocation,
+  ]);
 
   const filteredListings = useMemo(() => {
     const q = searchText.trim().toLocaleLowerCase('tr-TR');
@@ -321,6 +333,7 @@ export function App() {
       .filter((item) => (citySlug === 'all' ? true : item.citySlug === citySlug))
       .filter((item) => (districtSlug === 'all' ? true : item.districtSlug === districtSlug))
       .filter((item) => (propertyType === 'all' ? true : item.propertyType === propertyType))
+      .filter((item) => (roomFilter === 'all' ? true : item.rooms === roomFilter))
       .filter((item) => (portalFilter === 'all' ? true : item.portal === portalFilter))
       .filter((item) => {
         if (!q) return true;
@@ -361,40 +374,12 @@ export function App() {
     citySlug,
     districtSlug,
     propertyType,
+    roomFilter,
     portalFilter,
     searchText,
     userLocation,
     radiusKm,
     sortBy,
-  ]);
-
-  const nearbyFallbackListings = useMemo(() => {
-    if (filteredListings.length > 0) return [];
-    const anchor = selectedDistrict
-      ? { lat: selectedDistrict.latitude, lng: selectedDistrict.longitude }
-      : selectedCity
-      ? { lat: selectedCity.latitude, lng: selectedCity.longitude }
-      : userLocation || DEFAULT_CENTER;
-
-    return listings
-      .filter((item) => item.transactionType === transactionType)
-      .filter((item) => (propertyType === 'all' ? true : item.propertyType === propertyType))
-      .filter((item) => (portalFilter === 'all' ? true : item.portal === portalFilter))
-      .map((item) => ({
-        ...item,
-        distanceKm: haversineKm(anchor.lat, anchor.lng, item.lat, item.lng),
-      }))
-      .sort((a, b) => (a.distanceKm ?? 99999) - (b.distanceKm ?? 99999))
-      .slice(0, 6);
-  }, [
-    filteredListings.length,
-    listings,
-    transactionType,
-    propertyType,
-    portalFilter,
-    selectedDistrict,
-    selectedCity,
-    userLocation,
   ]);
 
   const mapCamera = useMemo(() => {
@@ -1020,31 +1005,75 @@ export function App() {
             </div>
           </section>
 
-          <section className="live-portals-strip" aria-label="Canlı Portal Yönlendirmeleri">
-            <div className="live-portals-card">
-              <div className="live-portals-title">
-                <strong>Canlı Portallarda Tek Tıkla Aç</strong>
-                <span>
-                  {activeLocationLabel} · {transactionType === 'satilik' ? 'Satılık' : 'Kiralık'}{' '}
-                  Konut
-                </span>
+          <section className="live-portals-hub" aria-label="4 Portalda Canlı Konut Arama Merkezi">
+            <div className="portal-hub-header">
+              <div>
+                <h2 className="portal-hub-title">4 Portalda Canlı İlanları Tek Dokunuşla Aç</h2>
+                <p className="portal-hub-subtitle">
+                  <strong>{activeLocationLabel}</strong> ·{' '}
+                  {transactionType === 'satilik' ? 'Satılık' : 'Kiralık'} ·{' '}
+                  {propertyType === 'all' ? 'Daire & Ev' : propertyType}
+                  {roomFilter !== 'all' ? ` · ${roomFilter}` : ''}
+                </p>
               </div>
-              <div className="live-portals-links">
-                {portalLinks.map((pl) => (
-                  <a
-                    key={pl.id}
-                    href={pl.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="portal-launch-chip"
-                    style={{ background: pl.badgeBg, color: pl.badgeText }}
+              <div className="room-filter-pills" role="group" aria-label="Oda sayısı">
+                {ROOM_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`radius-pill ${roomFilter === opt.value ? 'active' : ''}`}
+                    onClick={() => setRoomFilter(opt.value)}
                   >
-                    <span className="portal-dot" style={{ background: pl.accent }} />
-                    <span>{pl.label}</span>
-                    <ExternalLink size={12} />
-                  </a>
+                    {opt.label}
+                  </button>
                 ))}
               </div>
+            </div>
+
+            <div className="portal-hub-grid">
+              {portalLinks.map((pl) => (
+                <div key={pl.id} className="portal-hub-card">
+                  <div className="portal-hub-card-top">
+                    <span
+                      className="portal-chip"
+                      style={{ background: pl.badgeBg, color: pl.badgeText }}
+                    >
+                      <span className="portal-dot" style={{ background: pl.accent }} />
+                      {pl.label}
+                    </span>
+                    <span className="portal-hub-domain">{pl.domain}</span>
+                  </div>
+                  <p className="portal-hub-desc">
+                    {activeLocationLabel} için güncel{' '}
+                    <strong>{transactionType === 'satilik' ? 'satılık' : 'kiralık'}</strong> konut
+                    ilanlarını seçtiğin sıralamayla aç.
+                  </p>
+                  <div className="portal-hub-actions">
+                    <a
+                      href={pl.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="portal-hub-primary-btn"
+                      style={{ background: pl.accent }}
+                    >
+                      <span>Canlı İlanları Aç</span>
+                      <ExternalLink size={14} />
+                    </a>
+                    {pl.mapUrl && (
+                      <a
+                        href={pl.mapUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="portal-hub-map-btn"
+                        title={`${pl.label} harita görünümünde aç`}
+                      >
+                        <MapIcon size={14} />
+                        <span>Harita</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           </section>
         </>
@@ -1061,7 +1090,7 @@ export function App() {
           <>
             <div className="results-summary-bar">
               <div className="results-count">
-                <strong>{filteredListings.length}</strong> konut ilanı · {activeLocationLabel}
+                <strong>Kıyaslama Listem ({filteredListings.length})</strong> · Gerçek ilanlar
               </div>
               <span className="residential-only-tag">
                 <ShieldCheck size={14} />
@@ -1074,81 +1103,48 @@ export function App() {
                 {loadingListings ? (
                   <div className="empty-state">
                     <Radar size={28} />
-                    <h3>Konut ilanları taranıyor...</h3>
-                    <p>Sahibinden, Hepsiemlak, Emlakjet ve Emlak24 ilanları hazırlanıyor.</p>
+                    <h3>Kıyaslama listeniz yükleniyor...</h3>
                   </div>
                 ) : filteredListings.length === 0 ? (
-                  <div className="fallback-results-stack">
-                    <div className="empty-state">
-                      <SlidersHorizontal size={26} />
-                      <h3>{activeLocationLabel} için canlı portal sonuçları hazır</h3>
-                      <p>
-                        Bu ilçe için yerel kataloğumuzda henüz kayıtlı ilan yok. Aşağıdan tek
-                        dokunuşla <strong>{activeLocationLabel}</strong> canlı ilanlarını ilgili
-                        sitelerde açabilir veya hemen altındaki en yakın komşu ilanları
-                        inceleyebilirsiniz.
-                      </p>
-                      <div className="live-portals-links" style={{ justifyContent: 'center', marginBottom: 14 }}>
-                        {portalLinks.map((pl) => (
-                          <a
-                            key={pl.id}
-                            href={pl.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="portal-launch-chip"
-                            style={{ background: pl.badgeBg, color: pl.badgeText }}
-                          >
-                            <span className="portal-dot" style={{ background: pl.accent }} />
-                            <span>{pl.label}’de Gör</span>
-                            <ExternalLink size={12} />
-                          </a>
-                        ))}
-                      </div>
+                  <div className="empty-state">
+                    <SlidersHorizontal size={26} />
+                    <h3>
+                      {listings.length === 0
+                        ? 'Henüz kıyaslama listenizde gerçek ilan yok'
+                        : `${activeLocationLabel} filtresine uyan kayıtlı ilanınız yok`}
+                    </h3>
+                    <p>
+                      Yukarıdaki <strong>Sahibinden, Hepsiemlak, Emlakjet veya Emlak24</strong>{' '}
+                      kartlarından canlı ilanları gezip beğendiğiniz evlerin linkini buraya
+                      ekleyerek fiyat, m² ve harita konumuna göre tek ekranda kıyaslayabilirsiniz.
+                    </p>
+                    <div className="live-portals-links" style={{ justifyContent: 'center' }}>
                       <button
                         type="button"
-                        className="ghost-action-btn"
-                        onClick={() => {
-                          setCitySlug('all');
-                          setDistrictSlug('all');
-                          setPropertyType('all');
-                          setPortalFilter('all');
-                          setSearchText('');
-                          clearRadarLocation();
-                        }}
+                        className="submit-primary-btn"
+                        style={{ padding: '0 18px' }}
+                        onClick={() => setShowAddModal(true)}
                       >
-                        Tüm Türkiye İlanlarını Göster
+                        + Bulduğum Gerçek İlanı Ekle
                       </button>
+                      {listings.length > 0 && (
+                        <button
+                          type="button"
+                          className="ghost-action-btn"
+                          onClick={() => {
+                            setCitySlug('all');
+                            setDistrictSlug('all');
+                            setPropertyType('all');
+                            setRoomFilter('all');
+                            setPortalFilter('all');
+                            setSearchText('');
+                            clearRadarLocation();
+                          }}
+                        >
+                          Tüm Ekli İlanları Göster ({listings.length})
+                        </button>
+                      )}
                     </div>
-
-                    {nearbyFallbackListings.length > 0 && (
-                      <>
-                        <div className="results-summary-bar" style={{ marginTop: 18 }}>
-                          <div className="results-count">
-                            <strong>{activeLocationLabel}</strong> konumuna en yakın{' '}
-                            <strong>{nearbyFallbackListings.length}</strong> kayıtlı konut ilanı
-                          </div>
-                        </div>
-                        <div className="listings-grid">
-                          {nearbyFallbackListings.map((item) => (
-                            <ListingCard
-                              key={item.id}
-                              listing={item}
-                              isFavorite={favoriteIds.has(item.id)}
-                              isSelected={selectedListingId === item.id}
-                              canDelete={Boolean(user && item.ownerId === user.uid && !item.isSeed)}
-                              onToggleFavorite={handleToggleFavorite}
-                              onFocusOnMap={(l) => {
-                                setSelectedListingId(l.id);
-                                if (!isDesktop) {
-                                  setActiveTab('harita');
-                                }
-                              }}
-                              onDelete={handleDeleteOwnListing}
-                            />
-                          ))}
-                        </div>
-                      </>
-                    )}
                   </div>
                 ) : (
                   <div className="listings-grid">

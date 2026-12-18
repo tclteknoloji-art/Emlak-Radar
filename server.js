@@ -10,7 +10,6 @@ import {
   normalizeExternalItem,
   PORTALS,
 } from './adapters/portals.js';
-import { SEED_LISTINGS } from './data/seedListings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 try {
@@ -36,35 +35,26 @@ if (!getApps().length) {
 const adminAuth = getAuth();
 const adminDb = getFirestore(databaseId);
 
-let seedReadyPromise = null;
-async function ensureSeedListings() {
-  if (seedReadyPromise) return seedReadyPromise;
-  seedReadyPromise = (async () => {
+let cleanupPromise = null;
+async function cleanupDemoSeedListings() {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
     const col = adminDb.collection('listings');
-    const existingSnap = await col.where('isSeed', '==', true).select('sourceUrl').get();
-    const existingUrls = new Map(existingSnap.docs.map((d) => [d.id, d.data()?.sourceUrl]));
-
-    const toWrite = SEED_LISTINGS.filter(
-      (item) => !existingUrls.has(item.id) || existingUrls.get(item.id) !== item.sourceUrl
-    );
-    if (toWrite.length === 0) {
-      return { seeded: false, totalSeed: SEED_LISTINGS.length };
-    }
-
+    const snap = await col.where('isSeed', '==', true).get();
+    if (snap.empty) return { removedDemoCount: 0 };
     const batch = adminDb.batch();
-    for (const item of toWrite) {
-      const { id, ...docData } = item;
-      batch.set(col.doc(id), docData, { merge: true });
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
     }
     await batch.commit();
-    console.log(`Synced ${toWrite.length} Turkish residential seed listings into Firestore (${databaseId}).`);
-    return { seeded: true, count: toWrite.length, totalSeed: SEED_LISTINGS.length };
+    console.log(`Removed ${snap.size} demo seed listings from Firestore (${databaseId}).`);
+    return { removedDemoCount: snap.size };
   })().catch((err) => {
-    seedReadyPromise = null;
-    console.error('Firestore seed check failed:', err?.message || err);
+    cleanupPromise = null;
+    console.error('Demo cleanup check failed:', err?.message || err);
     throw err;
   });
-  return seedReadyPromise;
+  return cleanupPromise;
 }
 
 async function requireAuth(req, res, next) {
@@ -77,7 +67,7 @@ async function requireAuth(req, res, next) {
     const decoded = await adminAuth.verifyIdToken(match[1]);
     req.user = decoded;
     return next();
-  } catch (err) {
+  } catch {
     return res.status(401).json({ error: 'Geçersiz veya süresi dolmuş oturum.' });
   }
 }
@@ -89,9 +79,9 @@ app.get('/api/health', async (_req, res) => {
   res.json({
     status: 'ok',
     service: 'emlak-radari',
+    mode: 'live-portal-hub',
     residentialOnly: true,
     portals: Object.keys(PORTALS),
-    apifyConfigured: Boolean(process.env.APIFY_TOKEN),
   });
 });
 
@@ -101,6 +91,7 @@ app.get('/api/portal-links', (req, res) => {
   const districtSlug = typeof req.query.districtSlug === 'string' ? req.query.districtSlug : '';
   const propertyType = typeof req.query.propertyType === 'string' ? req.query.propertyType : 'all';
   const sortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'date_desc';
+  const rooms = typeof req.query.rooms === 'string' ? req.query.rooms : 'all';
 
   res.json({
     links: buildPortalSearchUrls({
@@ -109,27 +100,30 @@ app.get('/api/portal-links', (req, res) => {
       districtSlug,
       propertyType,
       sortBy,
+      rooms,
     }),
   });
 });
 
 app.post('/api/bootstrap', async (_req, res) => {
   try {
-    const result = await ensureSeedListings();
+    const result = await cleanupDemoSeedListings();
     res.json({ ok: true, ...result });
-  } catch (err) {
+  } catch {
     res.status(503).json({
       ok: false,
-      error: 'İlan kataloğu başlatılamadı.',
+      error: 'Başlatma kontrolü tamamlanamadı.',
     });
   }
 });
 
 app.get('/api/listings', async (_req, res) => {
   try {
-    await ensureSeedListings();
+    await cleanupDemoSeedListings();
     const snap = await adminDb.collection('listings').limit(200).get();
-    const listings = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const listings = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .filter((item) => !item.isSeed);
     res.json({ listings });
   } catch (err) {
     console.error('Failed to fetch listings from Firestore:', err);
@@ -241,5 +235,5 @@ const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
 
 app.listen(port, host, () => {
   console.log(`Emlak Radari listening on http://localhost:${port}`);
-  ensureSeedListings().catch(() => {});
+  cleanupDemoSeedListings().catch(() => {});
 });
