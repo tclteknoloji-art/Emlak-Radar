@@ -159,7 +159,13 @@ export function buildPortalSearchUrls({
     price_desc: 'sortField=PRICE&sortDirection=DESC',
     distance_asc: 'sortField=UPDATED_DATE&sortDirection=DESC',
   };
-  const heLocPrefix = city ? (district ? `${city}-${district}-${tx}` : `${city}-${tx}`) : tx;
+  const heLocPrefix = city
+    ? district
+      ? district === 'merkez'
+        ? `${city}-merkez-${tx}`
+        : `${district}-${tx}`
+      : `${city}-${tx}`
+    : tx;
   const hepsiemlakUrl = `https://www.hepsiemlak.com/${heLocPrefix}/${heCategory}?${heSortMap[sortBy] || heSortMap.date_desc}`;
 
   // Emlakjet URL structure

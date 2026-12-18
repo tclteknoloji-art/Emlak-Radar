@@ -368,6 +368,35 @@ export function App() {
     sortBy,
   ]);
 
+  const nearbyFallbackListings = useMemo(() => {
+    if (filteredListings.length > 0) return [];
+    const anchor = selectedDistrict
+      ? { lat: selectedDistrict.latitude, lng: selectedDistrict.longitude }
+      : selectedCity
+      ? { lat: selectedCity.latitude, lng: selectedCity.longitude }
+      : userLocation || DEFAULT_CENTER;
+
+    return listings
+      .filter((item) => item.transactionType === transactionType)
+      .filter((item) => (propertyType === 'all' ? true : item.propertyType === propertyType))
+      .filter((item) => (portalFilter === 'all' ? true : item.portal === portalFilter))
+      .map((item) => ({
+        ...item,
+        distanceKm: haversineKm(anchor.lat, anchor.lng, item.lat, item.lng),
+      }))
+      .sort((a, b) => (a.distanceKm ?? 99999) - (b.distanceKm ?? 99999))
+      .slice(0, 6);
+  }, [
+    filteredListings.length,
+    listings,
+    transactionType,
+    propertyType,
+    portalFilter,
+    selectedDistrict,
+    selectedCity,
+    userLocation,
+  ]);
+
   const mapCamera = useMemo(() => {
     if (selectedListingId) {
       const target = filteredListings.find((l) => l.id === selectedListingId);
@@ -1049,27 +1078,77 @@ export function App() {
                     <p>Sahibinden, Hepsiemlak, Emlakjet ve Emlak24 ilanları hazırlanıyor.</p>
                   </div>
                 ) : filteredListings.length === 0 ? (
-                  <div className="empty-state">
-                    <SlidersHorizontal size={28} />
-                    <h3>Bu filtreye uygun kayıtlı ilan bulunamadı</h3>
-                    <p>
-                      Yukarıdaki canlı portal bağlantılarıyla doğrudan ilgili ilçeyi açabilir,
-                      filtrenizi genişletebilir veya kendi bulduğunuz ilanı ekleyebilirsiniz.
-                    </p>
-                    <button
-                      type="button"
-                      className="add-listing-btn"
-                      onClick={() => {
-                        setCitySlug('all');
-                        setDistrictSlug('all');
-                        setPropertyType('all');
-                        setPortalFilter('all');
-                        setSearchText('');
-                        clearRadarLocation();
-                      }}
-                    >
-                      Filtreleri Temizle
-                    </button>
+                  <div className="fallback-results-stack">
+                    <div className="empty-state">
+                      <SlidersHorizontal size={26} />
+                      <h3>{activeLocationLabel} için canlı portal sonuçları hazır</h3>
+                      <p>
+                        Bu ilçe için yerel kataloğumuzda henüz kayıtlı ilan yok. Aşağıdan tek
+                        dokunuşla <strong>{activeLocationLabel}</strong> canlı ilanlarını ilgili
+                        sitelerde açabilir veya hemen altındaki en yakın komşu ilanları
+                        inceleyebilirsiniz.
+                      </p>
+                      <div className="live-portals-links" style={{ justifyContent: 'center', marginBottom: 14 }}>
+                        {portalLinks.map((pl) => (
+                          <a
+                            key={pl.id}
+                            href={pl.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="portal-launch-chip"
+                            style={{ background: pl.badgeBg, color: pl.badgeText }}
+                          >
+                            <span className="portal-dot" style={{ background: pl.accent }} />
+                            <span>{pl.label}’de Gör</span>
+                            <ExternalLink size={12} />
+                          </a>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="ghost-action-btn"
+                        onClick={() => {
+                          setCitySlug('all');
+                          setDistrictSlug('all');
+                          setPropertyType('all');
+                          setPortalFilter('all');
+                          setSearchText('');
+                          clearRadarLocation();
+                        }}
+                      >
+                        Tüm Türkiye İlanlarını Göster
+                      </button>
+                    </div>
+
+                    {nearbyFallbackListings.length > 0 && (
+                      <>
+                        <div className="results-summary-bar" style={{ marginTop: 18 }}>
+                          <div className="results-count">
+                            <strong>{activeLocationLabel}</strong> konumuna en yakın{' '}
+                            <strong>{nearbyFallbackListings.length}</strong> kayıtlı konut ilanı
+                          </div>
+                        </div>
+                        <div className="listings-grid">
+                          {nearbyFallbackListings.map((item) => (
+                            <ListingCard
+                              key={item.id}
+                              listing={item}
+                              isFavorite={favoriteIds.has(item.id)}
+                              isSelected={selectedListingId === item.id}
+                              canDelete={Boolean(user && item.ownerId === user.uid && !item.isSeed)}
+                              onToggleFavorite={handleToggleFavorite}
+                              onFocusOnMap={(l) => {
+                                setSelectedListingId(l.id);
+                                if (!isDesktop) {
+                                  setActiveTab('harita');
+                                }
+                              }}
+                              onDelete={handleDeleteOwnListing}
+                            />
+                          ))}
+                        </div>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div className="listings-grid">

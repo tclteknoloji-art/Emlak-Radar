@@ -146,7 +146,13 @@ export function buildPortalLinks(params: {
     price_desc: 'sortField=PRICE&sortDirection=DESC',
     distance_asc: 'sortField=UPDATED_DATE&sortDirection=DESC',
   };
-  const heLoc = city ? (district ? `${city}-${district}-${tx}` : `${city}-${tx}`) : tx;
+  const heLoc = city
+    ? district
+      ? district === 'merkez'
+        ? `${city}-merkez-${tx}`
+        : `${district}-${tx}`
+      : `${city}-${tx}`
+    : tx;
 
   const ejCategory =
     params.propertyType === 'villa'

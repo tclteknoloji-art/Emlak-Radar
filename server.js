@@ -41,17 +41,24 @@ async function ensureSeedListings() {
   if (seedReadyPromise) return seedReadyPromise;
   seedReadyPromise = (async () => {
     const col = adminDb.collection('listings');
-    const existing = await col.limit(1).get();
-    if (!existing.empty) return { seeded: false };
+    const existingSnap = await col.where('isSeed', '==', true).select('sourceUrl').get();
+    const existingUrls = new Map(existingSnap.docs.map((d) => [d.id, d.data()?.sourceUrl]));
+
+    const toWrite = SEED_LISTINGS.filter(
+      (item) => !existingUrls.has(item.id) || existingUrls.get(item.id) !== item.sourceUrl
+    );
+    if (toWrite.length === 0) {
+      return { seeded: false, totalSeed: SEED_LISTINGS.length };
+    }
 
     const batch = adminDb.batch();
-    for (const item of SEED_LISTINGS) {
+    for (const item of toWrite) {
       const { id, ...docData } = item;
       batch.set(col.doc(id), docData, { merge: true });
     }
     await batch.commit();
-    console.log(`Seeded ${SEED_LISTINGS.length} Turkish residential listings into Firestore (${databaseId}).`);
-    return { seeded: true, count: SEED_LISTINGS.length };
+    console.log(`Synced ${toWrite.length} Turkish residential seed listings into Firestore (${databaseId}).`);
+    return { seeded: true, count: toWrite.length, totalSeed: SEED_LISTINGS.length };
   })().catch((err) => {
     seedReadyPromise = null;
     console.error('Firestore seed check failed:', err?.message || err);

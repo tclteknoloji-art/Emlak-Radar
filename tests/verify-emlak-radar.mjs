@@ -44,8 +44,18 @@ const links = buildPortalSearchUrls({
 });
 assert.equal(links.length, 4);
 assert.ok(links[0].url.includes('sahibinden.com/satilik-daire/istanbul-kadikoy?sorting=price_asc'));
-assert.ok(links[1].url.includes('hepsiemlak.com/istanbul-kadikoy-satilik/daire'));
+assert.ok(links[1].url.includes('hepsiemlak.com/kadikoy-satilik/daire'));
 assert.ok(links[2].url.includes('emlakjet.com/satilik-daire/istanbul-kadikoy/?siralama=1'));
+
+const avcilarLinks = buildPortalSearchUrls({
+  transactionType: 'satilik',
+  citySlug: 'istanbul',
+  districtSlug: 'avcilar',
+  propertyType: 'daire',
+  sortBy: 'date_desc',
+});
+assert.ok(avcilarLinks[1].url.includes('hepsiemlak.com/avcilar-satilik/daire'));
+assert.ok(SEED_LISTINGS.filter((l) => l.districtSlug === 'avcilar').length >= 5, 'Expected Avcilar satilik + kiralik listings');
 
 // 4. External connector normalizer rejects commercial & invalid domains
 assert.equal(
