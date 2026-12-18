@@ -12,6 +12,7 @@ import {
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bookmark,
+  ChevronDown,
   Compass,
   Crosshair,
   Download,
@@ -20,6 +21,7 @@ import {
   LogIn,
   LogOut,
   Map as MapIcon,
+  MapPin,
   Plus,
   Radar,
   Search,
@@ -45,10 +47,12 @@ import type {
   PropertyType,
   SavedSearchDoc,
   SortOption,
+  TownItem,
   TransactionType,
 } from './types';
 import {
   buildPortalLinks,
+  findNearestTurkishLocation,
   haversineKm,
   PORTAL_META,
   PROPERTY_TYPE_OPTIONS,
@@ -57,6 +61,7 @@ import { ListingCard } from './components/ListingCard';
 import { RadarMap } from './components/RadarMap';
 import { AddListingModal } from './components/AddListingModal';
 import { InstallAppSection } from './components/InstallAppSection';
+import { LocationPickerModal } from './components/LocationPickerModal';
 
 const TURKEY_CITIES = turkeyCitiesRaw as CityItem[];
 const DEFAULT_CENTER = { lat: 40.9854, lng: 29.0279 }; // Kadıköy, İstanbul
@@ -90,7 +95,11 @@ export function App() {
 
   // Radar & Map State
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
-  const [radiusKm, setRadiusKm] = useState<number | null>(10);
+  const [detectedLocation, setDetectedLocation] = useState<{
+    city: CityItem;
+    town: TownItem;
+  } | null>(null);
+  const [radiusKm, setRadiusKm] = useState<number | null>(15);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [selectedListingId, setSelectedListingId] = useState<string | null>(null);
@@ -98,6 +107,7 @@ export function App() {
   // UI Navigation & Modals
   const [activeTab, setActiveTab] = useState<MobileTab>('kesfet');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [locationPickerMode, setLocationPickerMode] = useState<'city' | 'district' | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState<boolean>(() => {
@@ -280,17 +290,28 @@ export function App() {
 
   const favoriteIds = useMemo(() => new Set(favorites.map((f) => f.listingId)), [favorites]);
 
-  const portalLinks = useMemo(
-    () =>
-      buildPortalLinks({
-        transactionType,
-        citySlug: citySlug === 'all' ? '' : citySlug,
-        districtSlug: districtSlug === 'all' ? '' : districtSlug,
-        propertyType,
-        sortBy,
-      }),
-    [transactionType, citySlug, districtSlug, propertyType, sortBy]
-  );
+  const portalLinks = useMemo(() => {
+    const effectiveCitySlug =
+      userLocation && detectedLocation
+        ? detectedLocation.city.slug
+        : citySlug === 'all'
+        ? ''
+        : citySlug;
+    const effectiveDistrictSlug =
+      userLocation && detectedLocation
+        ? detectedLocation.town.slug
+        : districtSlug === 'all'
+        ? ''
+        : districtSlug;
+
+    return buildPortalLinks({
+      transactionType,
+      citySlug: effectiveCitySlug,
+      districtSlug: effectiveDistrictSlug,
+      propertyType,
+      sortBy,
+    });
+  }, [transactionType, citySlug, districtSlug, propertyType, sortBy, userLocation, detectedLocation]);
 
   const filteredListings = useMemo(() => {
     const q = searchText.trim().toLocaleLowerCase('tr-TR');
@@ -491,9 +512,45 @@ export function App() {
     showToast(`"${s.label}" uygulandı.`);
   }
 
+  function activateRadarAtPoint(lat: number, lng: number, customToast?: string) {
+    const nearest = findNearestTurkishLocation(lat, lng, TURKEY_CITIES);
+    setDetectedLocation(nearest ? { city: nearest.city, town: nearest.town } : null);
+    setUserLocation({ lat, lng });
+    setCitySlug('all');
+    setDistrictSlug('all');
+    setSortBy('distance_asc');
+    setLocationError(null);
+
+    // Pick the tightest radius that actually contains listings for current transactionType
+    const txListings = listings.filter((l) => l.transactionType === transactionType);
+    const candidateRadii: (number | null)[] = [15, 30, 100, null];
+    let chosenRadius: number | null = null;
+    for (const r of candidateRadii) {
+      if (r === null) {
+        chosenRadius = null;
+        break;
+      }
+      const hasMatch = txListings.some((l) => haversineKm(lat, lng, l.lat, l.lng) <= r);
+      if (hasMatch) {
+        chosenRadius = r;
+        break;
+      }
+    }
+    setRadiusKm(chosenRadius);
+
+    if (customToast) {
+      showToast(customToast);
+    } else if (nearest) {
+      const scopeMsg = chosenRadius ? `${chosenRadius} km` : 'en yakından uzağa';
+      showToast(`Konum: ${nearest.city.name} / ${nearest.town.name} (${scopeMsg})`);
+    } else {
+      showToast('Konumunuz alındı! En yakın konutlar sıralandı.');
+    }
+  }
+
   function handleLocateUser() {
     if (!navigator.geolocation) {
-      setLocationError('Tarayıcınız GPS konum servisini desteklemiyor.');
+      setLocationError('Tarayıcınız GPS konum servisini desteklemiyor. İl/İlçe seçebilir veya Kadıköy radarını deneyebilirsiniz.');
       return;
     }
     setLocating(true);
@@ -504,44 +561,45 @@ export function App() {
         const lng = pos.coords.longitude;
         setLocating(false);
 
-        const insideTurkey = lat >= 35.5 && lat <= 42.5 && lng >= 25.5 && lng <= 45.0;
+        const insideTurkey = lat >= 35.5 && lat <= 42.8 && lng >= 25.5 && lng <= 45.2;
         if (!insideTurkey) {
           setUserLocation({ lat, lng });
+          setDetectedLocation(null);
+          setCitySlug('all');
+          setDistrictSlug('all');
           setRadiusKm(null);
           setSortBy('distance_asc');
           setLocationError(
-            'Konumunuz Türkiye sınırları dışında görünüyor. Yakın ilanları görmek için Kadıköy radarını deneyebilirsiniz.'
+            'Konumunuz Türkiye sınırları dışında görünüyor. Tüm Türkiye ilanları mesafeye göre sıralandı; isterseniz Kadıköy radarını deneyebilirsiniz.'
           );
           return;
         }
 
-        setUserLocation({ lat, lng });
-        setCitySlug('all');
-        setDistrictSlug('all');
-        setRadiusKm(10);
-        setSortBy('distance_asc');
-        showToast('Konumunuz alındı! Yakındaki konutlar sıralandı.');
+        activateRadarAtPoint(lat, lng);
       },
-      () => {
+      (err) => {
         setLocating(false);
-        setLocationError('Konum izni alınamadı. Dilerseniz örnek Kadıköy konumuyla radar modunu test edebilirsiniz.');
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocationError(
+            'Konum izni tarayıcıda kapalı. Tarayıcı ayarlarından konum izni verebilir, İl/İlçe seçebilir veya Kadıköy radarını deneyebilirsiniz.'
+          );
+        } else {
+          setLocationError(
+            'GPS konumu şu an alınamadı (zaman aşımı). Tekrar deneyebilir veya İl/İlçe seçebilirsiniz.'
+          );
+        }
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
     );
   }
 
   function handleUseSampleRadarLocation() {
-    setLocationError(null);
-    setUserLocation({ lat: 40.9854, lng: 29.0279 });
-    setCitySlug('all');
-    setDistrictSlug('all');
-    setRadiusKm(10);
-    setSortBy('distance_asc');
-    showToast('Kadıköy (İstanbul) merkezli 10 km radar aktif.');
+    activateRadarAtPoint(40.9854, 29.0279, 'Kadıköy (İstanbul) merkezli yakın konum radarı aktif.');
   }
 
   function clearRadarLocation() {
     setUserLocation(null);
+    setDetectedLocation(null);
     setLocationError(null);
     if (sortBy === 'distance_asc') setSortBy('date_desc');
   }
@@ -617,12 +675,24 @@ export function App() {
   }, [favorites, listings]);
 
   const activeLocationLabel = userLocation
-    ? `Konum Radarı (${radiusKm ? `${radiusKm} km` : 'Tüm mesafe'})`
+    ? detectedLocation
+      ? `${detectedLocation.city.name} · ${detectedLocation.town.name} (${
+          radiusKm ? `${radiusKm} km` : 'En Yakından Uzağa'
+        })`
+      : `Konum Radarı (${radiusKm ? `${radiusKm} km` : 'En Yakından Uzağa'})`
     : selectedDistrict
     ? `${selectedCity?.name} · ${selectedDistrict.name}`
     : selectedCity
     ? selectedCity.name
     : 'Türkiye Geneli';
+
+  const QUICK_RADII: { value: number | null; label: string }[] = [
+    { value: 5, label: '5 km' },
+    { value: 15, label: '15 km' },
+    { value: 30, label: '30 km' },
+    { value: 100, label: '100 km' },
+    { value: null, label: 'Tümü' },
+  ];
 
   return (
     <div className="app-shell">
@@ -744,45 +814,43 @@ export function App() {
 
               <div className="filter-controls-row">
                 <div className="select-box">
-                  <label htmlFor="select-city">İl (81 İl)</label>
-                  <select
-                    id="select-city"
-                    value={citySlug}
-                    onChange={(e) => {
-                      setCitySlug(e.target.value);
-                      setDistrictSlug('all');
-                      clearRadarLocation();
-                    }}
+                  <span className="field-mini-label">İl (81 İl)</span>
+                  <button
+                    id="btn-pick-city"
+                    type="button"
+                    className={`picker-trigger-btn ${selectedCity ? 'has-value' : ''}`}
+                    onClick={() => setLocationPickerMode('city')}
                   >
-                    <option value="all">Tüm Türkiye</option>
-                    {TURKEY_CITIES.map((city) => (
-                      <option key={city.slug} value={city.slug}>
-                        {city.name}
-                      </option>
-                    ))}
-                  </select>
+                    <span className="picker-trigger-text">
+                      {selectedCity
+                        ? selectedCity.name
+                        : userLocation && detectedLocation
+                        ? `${detectedLocation.city.name} (GPS)`
+                        : 'Tüm Türkiye'}
+                    </span>
+                    <ChevronDown size={16} />
+                  </button>
                 </div>
 
                 <div className="select-box">
-                  <label htmlFor="select-district">İlçe</label>
-                  <select
-                    id="select-district"
-                    value={districtSlug}
-                    disabled={!selectedCity}
-                    onChange={(e) => {
-                      setDistrictSlug(e.target.value);
-                      clearRadarLocation();
-                    }}
+                  <span className="field-mini-label">İlçe</span>
+                  <button
+                    id="btn-pick-district"
+                    type="button"
+                    className={`picker-trigger-btn ${selectedDistrict ? 'has-value' : ''}`}
+                    onClick={() => setLocationPickerMode('district')}
                   >
-                    <option value="all">
-                      {selectedCity ? `${selectedCity.name} — Tüm İlçeler` : 'Önce İl Seçin'}
-                    </option>
-                    {(selectedCity?.towns || []).map((town) => (
-                      <option key={town.slug} value={town.slug}>
-                        {town.name}
-                      </option>
-                    ))}
-                  </select>
+                    <span className="picker-trigger-text">
+                      {selectedDistrict
+                        ? selectedDistrict.name
+                        : selectedCity
+                        ? 'Tüm İlçeler'
+                        : userLocation && detectedLocation
+                        ? `${detectedLocation.town.name} (GPS)`
+                        : 'İlçe Seçin'}
+                    </span>
+                    <ChevronDown size={16} />
+                  </button>
                 </div>
 
                 <div className="select-box">
@@ -846,10 +914,17 @@ export function App() {
                     id="btn-quick-radar"
                     type="button"
                     className={`radar-quick-btn ${userLocation ? 'active' : ''}`}
+                    disabled={locating}
                     onClick={userLocation ? clearRadarLocation : handleLocateUser}
                   >
                     <Crosshair size={14} />
-                    <span>{userLocation ? 'Radarı Kapat' : 'Yakınımdakiler'}</span>
+                    <span>
+                      {locating
+                        ? 'Konum alınıyor...'
+                        : userLocation
+                        ? 'Radarı Kapat'
+                        : 'Yakınımdakiler'}
+                    </span>
                   </button>
 
                   <button
@@ -863,6 +938,56 @@ export function App() {
                   </button>
                 </div>
               </div>
+
+              {userLocation && (
+                <div className="active-radar-bar" role="status">
+                  <div className="active-radar-info">
+                    <MapPin size={15} />
+                    <span>
+                      <strong>
+                        {detectedLocation
+                          ? `${detectedLocation.city.name} / ${detectedLocation.town.name}`
+                          : 'Konumunuz'}
+                      </strong>{' '}
+                      çevresinde aranıyor
+                    </span>
+                  </div>
+                  <div className="radar-radius-group" role="group" aria-label="Mesafe yarıçapı">
+                    {QUICK_RADII.map((opt) => (
+                      <button
+                        key={String(opt.value)}
+                        type="button"
+                        className={`radius-pill ${radiusKm === opt.value ? 'active' : ''}`}
+                        onClick={() => setRadiusKm(opt.value)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {locationError && (
+                <div className="dock-location-alert" role="alert">
+                  <span>{locationError}</span>
+                  <div className="dock-alert-actions">
+                    <button
+                      type="button"
+                      className="alert-link-btn"
+                      onClick={() => setLocationPickerMode('city')}
+                    >
+                      İl / İlçe Seç
+                    </button>
+                    <button
+                      type="button"
+                      className="alert-link-btn"
+                      onClick={handleUseSampleRadarLocation}
+                    >
+                      Kadıköy Radarı
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
 
@@ -1185,6 +1310,21 @@ export function App() {
           onClose={() => setShowAddModal(false)}
           onSubmitSingle={handleCreateListing}
           onSubmitBatch={handleBatchConnectorImport}
+        />
+      )}
+
+      {locationPickerMode && (
+        <LocationPickerModal
+          cities={TURKEY_CITIES}
+          initialMode={locationPickerMode}
+          selectedCitySlug={citySlug}
+          selectedDistrictSlug={districtSlug}
+          onSelect={(nextCitySlug, nextDistrictSlug) => {
+            setCitySlug(nextCitySlug);
+            setDistrictSlug(nextDistrictSlug);
+            clearRadarLocation();
+          }}
+          onClose={() => setLocationPickerMode(null)}
         />
       )}
 

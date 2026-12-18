@@ -1,6 +1,5 @@
-const CACHE_NAME = 'emlak-radari-v1';
+const CACHE_NAME = 'emlak-radari-v3';
 const STATIC_ASSETS = [
-  '/',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -32,13 +31,27 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  if (request.mode === 'navigate') {
+  // Network-first for HTML, JS, CSS so updates take effect immediately on mobile PWA
+  if (
+    request.mode === 'navigate' ||
+    url.pathname.startsWith('/assets/') ||
+    url.pathname === '/'
+  ) {
     event.respondWith(
-      fetch(request).catch(() => caches.match('/'))
+      fetch(request)
+        .then((resp) => {
+          if (resp && resp.status === 200 && resp.type === 'basic') {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(request).then((c) => c || caches.match('/')))
     );
     return;
   }
 
+  // Cache-first for static images and icons
   event.respondWith(
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request)

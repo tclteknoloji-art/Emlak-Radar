@@ -233,3 +233,41 @@ export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: numb
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
+
+export function normalizeSearchTr(value = ''): string {
+  return value
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .trim();
+}
+
+export function findNearestTurkishLocation<
+  TCity extends {
+    name: string;
+    slug: string;
+    latitude: number;
+    longitude: number;
+    towns: { name: string; slug: string; latitude: number; longitude: number }[];
+  }
+>(
+  lat: number,
+  lng: number,
+  cities: TCity[]
+): { city: TCity; town: TCity['towns'][number]; distanceKm: number } | null {
+  let best: { city: TCity; town: TCity['towns'][number]; distanceKm: number } | null = null;
+  for (const city of cities) {
+    for (const town of city.towns) {
+      const d = haversineKm(lat, lng, town.latitude, town.longitude);
+      if (!best || d < best.distanceKm) {
+        best = { city, town, distanceKm: d };
+      }
+    }
+  }
+  return best;
+}

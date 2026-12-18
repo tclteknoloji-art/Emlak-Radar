@@ -28,6 +28,7 @@ interface RadarMapProps {
   locationError: string | null;
   selectedId: string | null;
   onSelectListing: (listing: Listing | null) => void;
+  onPickRadarPoint?: (lat: number, lng: number) => void;
   favoriteIds: Set<string>;
   onToggleFavorite: (listing: Listing) => void;
 }
@@ -49,10 +50,10 @@ function CameraController({
 }
 
 const RADIUS_OPTIONS: { value: number | null; label: string }[] = [
-  { value: 3, label: '3 km' },
-  { value: 10, label: '10 km' },
-  { value: 25, label: '25 km' },
-  { value: 50, label: '50 km' },
+  { value: 5, label: '5 km' },
+  { value: 15, label: '15 km' },
+  { value: 30, label: '30 km' },
+  { value: 100, label: '100 km' },
   { value: null, label: 'Tümü' },
 ];
 
@@ -69,6 +70,7 @@ export const RadarMap: React.FC<RadarMapProps> = ({
   locationError,
   selectedId,
   onSelectListing,
+  onPickRadarPoint,
   favoriteIds,
   onToggleFavorite,
 }) => {
@@ -166,7 +168,16 @@ export const RadarMap: React.FC<RadarMapProps> = ({
               streetViewControl={false}
               fullscreenControl={false}
               style={{ width: '100%', height: '100%' }}
-              onClick={() => onSelectListing(null)}
+              onClick={(ev) => {
+                if (selectedId) {
+                  onSelectListing(null);
+                  return;
+                }
+                const latLng = ev.detail?.latLng;
+                if (latLng && onPickRadarPoint) {
+                  onPickRadarPoint(latLng.lat, latLng.lng);
+                }
+              }}
             >
               <CameraController center={center} zoom={zoom} />
 
