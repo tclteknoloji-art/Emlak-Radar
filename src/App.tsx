@@ -18,7 +18,6 @@ import {
   Download,
   ExternalLink,
   Heart,
-  KeyRound,
   LogIn,
   LogOut,
   Map as MapIcon,
@@ -27,8 +26,8 @@ import {
   Radar,
   RefreshCw,
   Search,
+  Shield,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -66,12 +65,10 @@ import { RadarMap } from './components/RadarMap';
 import { AddListingModal } from './components/AddListingModal';
 import { InstallAppSection } from './components/InstallAppSection';
 import { LocationPickerModal } from './components/LocationPickerModal';
-import { LiveSourceModal, type LiveSearchProvider } from './components/LiveSourceModal';
+import { LiveSourceModal } from './components/LiveSourceModal';
 
 const TURKEY_CITIES = turkeyCitiesRaw as CityItem[];
 const DEFAULT_CENTER = { lat: 40.9854, lng: 29.0279 }; // Kadıköy, İstanbul
-const STORAGE_KEY_PROVIDER = 'emlak_radar_live_provider';
-const STORAGE_KEY_API = 'emlak_radar_live_api_key';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -84,7 +81,7 @@ export function App() {
     null
   );
 
-  // Domain Data from Firestore + Live Meta-Search Results
+  // Domain Data from Firestore + Live Multi-Portal Results
   const [listings, setListings] = useState<Listing[]>([]);
   const [liveListings, setLiveListings] = useState<Listing[]>([]);
   const [scanningLive, setScanningLive] = useState(false);
@@ -94,20 +91,8 @@ export function App() {
     count: number;
   } | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
-  const [liveProvider, setLiveProvider] = useState<LiveSearchProvider>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY_PROVIDER) === 'tavily' ? 'tavily' : 'serper';
-    } catch {
-      return 'serper';
-    }
-  });
-  const [liveApiKey, setLiveApiKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY_API) || '';
-    } catch {
-      return '';
-    }
-  });
+  const [serverLiveConfigured, setServerLiveConfigured] = useState<boolean | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [showLiveSourceModal, setShowLiveSourceModal] = useState(false);
 
   const [loadingListings, setLoadingListings] = useState(true);
@@ -154,7 +139,8 @@ export function App() {
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1080px)').matches : false
   );
 
-  const bootstrapTriggeredRef = useRef(false);
+  const liveSearchReqIdRef = useRef(0);
+  const lastAutoScanKeyRef = useRef('');
   const inFlightFavRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -723,14 +709,38 @@ export function App() {
     }
   }
 
-  async function runLiveMetaSearch(opts?: {
-    overrideProvider?: LiveSearchProvider;
-    overrideKey?: string;
-    forceRefresh?: boolean;
-  }) {
-    const useProvider = opts?.overrideProvider || liveProvider;
-    const useKey = opts?.overrideKey !== undefined ? opts.overrideKey : liveApiKey;
+  // Check server live-search availability and admin role whenever auth state changes
+  useEffect(() => {
+    let active = true;
+    async function checkStatus() {
+      try {
+        const headers: Record<string, string> = {};
+        if (user) {
+          const token = await user.getIdToken();
+          headers.Authorization = `Bearer ${token}`;
+        }
+        const resp = await fetch('/api/live-search/status', { headers });
+        const data = await resp.json().catch(() => ({}));
+        if (!active) return;
+        setServerLiveConfigured(Boolean(data?.configured));
+        const adminFlag = Boolean(data?.isAdmin);
+        setIsAdmin(adminFlag);
+        if (!adminFlag) {
+          setShowLiveSourceModal(false);
+        }
+      } catch {
+        if (active) {
+          setIsAdmin(false);
+        }
+      }
+    }
+    checkStatus();
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
+  async function runLiveMetaSearch(opts?: { forceRefresh?: boolean; silent?: boolean }) {
     const targetCity =
       selectedCity?.name ||
       (userLocation && detectedLocation ? detectedLocation.city.name : 'İstanbul');
@@ -748,11 +758,15 @@ export function App() {
       userLocation?.lng ??
       DEFAULT_CENTER.lng;
 
+    const reqId = ++liveSearchReqIdRef.current;
     setScanningLive(true);
     setLiveError(null);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (useKey) headers['X-Search-Api-Key'] = useKey;
+      if (opts?.forceRefresh && isAdmin && auth.currentUser) {
+        const token = await auth.currentUser.getIdToken();
+        headers.Authorization = `Bearer ${token}`;
+      }
 
       const resp = await fetch('/api/live-search', {
         method: 'POST',
@@ -765,64 +779,84 @@ export function App() {
           rooms: roomFilter,
           lat: anchorLat,
           lng: anchorLng,
-          provider: useProvider,
-          forceRefresh: Boolean(opts?.forceRefresh),
+          forceRefresh: Boolean(opts?.forceRefresh && isAdmin),
         }),
       });
       const data = await resp.json().catch(() => ({}));
+      if (reqId !== liveSearchReqIdRef.current) return;
 
-      if (data?.needsKey) {
-        setShowLiveSourceModal(true);
-        setLiveError(null);
+      if (data?.configured === false) {
+        setServerLiveConfigured(false);
+        setLiveListings([]);
+        setLiveMetaInfo(null);
+        if (!opts?.silent) {
+          if (isAdmin) {
+            setShowLiveSourceModal(true);
+          } else {
+            showToast('Canlı tarama hazırlanıyor; aşağıdaki portallardan anlık açabilirsiniz.');
+          }
+        }
         return;
       }
+
       if (!resp.ok) {
         throw new Error(data?.error || 'Canlı tarama tamamlanamadı.');
       }
 
+      setServerLiveConfigured(true);
       const found = Array.isArray(data.listings) ? (data.listings as Listing[]) : [];
       setLiveListings(found);
       setLiveMetaInfo({
         cached: Boolean(data.cached),
-        provider: data.provider || useProvider,
+        provider: data.provider || 'live',
         count: found.length,
       });
-      showToast(
-        found.length > 0
-          ? `${found.length} gerçek konut ilanı bulundu${data.cached ? ' (önbellekten, 0 kredi)' : ''}!`
-          : 'Bu kriterde sonuç bulunamadı; farklı ilçe veya oda deneyin.'
-      );
+      if (!opts?.silent) {
+        showToast(
+          found.length > 0
+            ? `${found.length} güncel konut ilanı listelendi!`
+            : 'Bu kriterde sonuç bulunamadı; farklı ilçe veya oda deneyin.'
+        );
+      }
     } catch (err) {
-      setLiveError(err instanceof Error ? err.message : 'Canlı arama başarısız oldu.');
+      if (reqId !== liveSearchReqIdRef.current) return;
+      const msg = err instanceof Error ? err.message : 'Canlı arama şu an tamamlanamadı.';
+      setLiveError(msg);
+      if (opts?.forceRefresh) throw err;
     } finally {
-      setScanningLive(false);
+      if (reqId === liveSearchReqIdRef.current) {
+        setScanningLive(false);
+      }
     }
   }
 
-  function handleSaveLiveKey(provider: LiveSearchProvider, key: string) {
-    setLiveProvider(provider);
-    setLiveApiKey(key);
-    try {
-      localStorage.setItem(STORAGE_KEY_PROVIDER, provider);
-      localStorage.setItem(STORAGE_KEY_API, key);
-    } catch {
-      // ignore storage restrictions
-    }
-    showToast(`${provider === 'serper' ? 'Serper.dev' : 'Tavily'} bağlandı! Tarama başlıyor...`);
-    runLiveMetaSearch({ overrideProvider: provider, overrideKey: key });
-  }
+  // Automatically fetch live listings for all users when backend search is configured
+  useEffect(() => {
+    if (!serverLiveConfigured) return;
+    const targetCity =
+      selectedCity?.name ||
+      (userLocation && detectedLocation ? detectedLocation.city.name : 'İstanbul');
+    const targetDistrict =
+      selectedDistrict?.name ||
+      (userLocation && detectedLocation ? detectedLocation.town.name : '');
+    const autoKey = `${transactionType}|${targetCity}|${targetDistrict}|${propertyType}|${roomFilter}`;
+    if (lastAutoScanKeyRef.current === autoKey) return;
+    lastAutoScanKeyRef.current = autoKey;
 
-  function handleClearLiveKey() {
-    setLiveApiKey('');
-    setLiveListings([]);
-    setLiveMetaInfo(null);
-    try {
-      localStorage.removeItem(STORAGE_KEY_API);
-    } catch {
-      // ignore
-    }
-    showToast('Canlı arama anahtarı kaldırıldı.');
-  }
+    const timer = window.setTimeout(() => {
+      runLiveMetaSearch({ silent: true });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    serverLiveConfigured,
+    transactionType,
+    selectedCity,
+    selectedDistrict,
+    propertyType,
+    roomFilter,
+    userLocation,
+    detectedLocation,
+  ]);
 
   async function handleImportXmlFeed(feedUrl: string) {
     const activeUser = await ensureSignedIn();
@@ -904,6 +938,22 @@ export function App() {
               >
                 <Download size={15} />
                 <span>Uygulamayı Kur</span>
+              </button>
+            )}
+
+            {isAdmin && (
+              <button
+                id="btn-admin-panel"
+                type="button"
+                className="admin-pill-btn"
+                onClick={() => setShowLiveSourceModal(true)}
+                title="Yönetici Veri Altyapısı Ayarları"
+              >
+                <span
+                  className={`admin-status-dot ${serverLiveConfigured ? 'active' : 'pending'}`}
+                />
+                <Shield size={14} />
+                <span>Yönetici</span>
               </button>
             )}
 
@@ -1200,26 +1250,30 @@ export function App() {
                   type="button"
                   className="live-scan-primary-btn"
                   disabled={scanningLive}
-                  onClick={() => runLiveMetaSearch()}
+                  onClick={() => runLiveMetaSearch({ forceRefresh: isAdmin })}
                 >
                   <RefreshCw size={16} className={scanningLive ? 'spin-icon' : ''} />
                   <span>
                     {scanningLive
                       ? 'Tüm Siteler Taranıyor...'
                       : liveMetaInfo
-                      ? 'Yeniden Tara'
+                      ? 'İlanları Yenile'
                       : 'Tüm Sitelerde Canlı Tara'}
                   </span>
                 </button>
-                <button
-                  id="btn-configure-live-source"
-                  type="button"
-                  className="live-scan-config-btn"
-                  onClick={() => setShowLiveSourceModal(true)}
-                >
-                  <KeyRound size={15} />
-                  <span>{liveApiKey ? 'Kaynak Ayarı' : 'Ücretsiz API / XML Bağla'}</span>
-                </button>
+                {isAdmin && (
+                  <button
+                    id="btn-configure-live-source"
+                    type="button"
+                    className="live-scan-config-btn"
+                    onClick={() => setShowLiveSourceModal(true)}
+                  >
+                    <Shield size={15} />
+                    <span>
+                      {serverLiveConfigured ? 'Yönetici Ayarı' : 'Yönetici: API Bağla'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1244,8 +1298,12 @@ export function App() {
               </div>
               {liveMetaInfo && (
                 <span className="live-cache-badge">
-                  {liveMetaInfo.count} canlı ilan · {liveMetaInfo.provider.toUpperCase()}
-                  {liveMetaInfo.cached ? ' · Önbellek (0 kredi)' : ''}
+                  {liveMetaInfo.count} güncel konut ilanı
+                  {isAdmin
+                    ? ` · ${liveMetaInfo.provider.toUpperCase()}${
+                        liveMetaInfo.cached ? ' · Önbellek' : ''
+                      }`
+                    : ''}
                 </span>
               )}
             </div>
@@ -1331,32 +1389,47 @@ export function App() {
                 ) : filteredListings.length === 0 ? (
                   <div className="empty-state">
                     <Sparkles size={26} />
-                    <h3>Tek tıkla tüm sitelerdeki gerçek ilanları buraya çekin</h3>
-                    <p>
-                      Üstteki <strong>“Tüm Sitelerde Canlı Tara”</strong> butonuna basıp kredi
-                      kartsız ücretsiz <strong>Serper.dev (2.500 arama)</strong> veya{' '}
-                      <strong>Tavily (aylık 1.000 arama)</strong> anahtarınızı 30 saniyede bağlayın;
-                      seçtiğiniz ilçedeki (ör. <strong>{activeLocationLabel}</strong>) tüm
-                      portalların gerçek ilanları tek ekranda ve haritada listelensin.
-                    </p>
-                    <div className="live-portals-links" style={{ justifyContent: 'center' }}>
-                      <button
-                        type="button"
-                        className="submit-primary-btn"
-                        style={{ padding: '0 18px' }}
-                        onClick={() => runLiveMetaSearch()}
-                      >
-                        Tüm Sitelerde Canlı Tara
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost-action-btn"
-                        style={{ height: 44 }}
-                        onClick={() => setShowLiveSourceModal(true)}
-                      >
-                        Ücretsiz API / XML Ayarla
-                      </button>
-                    </div>
+                    {isAdmin && serverLiveConfigured === false ? (
+                      <>
+                        <h3>Yönetici: Canlı çoklu-site taramasını etkinleştirin</h3>
+                        <p>
+                          Yönetici Paneli’nden Tavily veya Serper.dev API anahtarınızı{' '}
+                          <strong>1 kez</strong> sunucuya kaydedin; uygulamayı açan tüm kullanıcılar
+                          hiçbir ayar yapmadan tüm emlak sitelerindeki ilanları otomatik görsün.
+                        </p>
+                        <div className="live-portals-links" style={{ justifyContent: 'center' }}>
+                          <button
+                            type="button"
+                            className="submit-primary-btn"
+                            style={{ padding: '0 18px' }}
+                            onClick={() => setShowLiveSourceModal(true)}
+                          >
+                            Yönetici Panelini Aç
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <h3>
+                          {activeLocationLabel} için tüm siteleri tarayın
+                        </h3>
+                        <p>
+                          Seçtiğiniz il ve ilçedeki satılık/kiralık daire ve ev ilanlarını tek
+                          ekranda görmek için taramayı başlatabilir veya yukarıdaki portallardan
+                          anlık geçiş yapabilirsiniz.
+                        </p>
+                        <div className="live-portals-links" style={{ justifyContent: 'center' }}>
+                          <button
+                            type="button"
+                            className="submit-primary-btn"
+                            style={{ padding: '0 18px' }}
+                            onClick={() => runLiveMetaSearch()}
+                          >
+                            Tüm Sitelerde Canlı Tara
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div className="listings-grid">
@@ -1615,12 +1688,19 @@ export function App() {
         />
       )}
 
-      {showLiveSourceModal && (
+      {showLiveSourceModal && isAdmin && user && (
         <LiveSourceModal
-          currentProvider={liveProvider}
-          hasSavedKey={Boolean(liveApiKey)}
-          onSaveKey={handleSaveLiveKey}
-          onClearKey={handleClearLiveKey}
+          adminEmail={user.email || 'Yönetici'}
+          getIdToken={() => user.getIdToken()}
+          onConfigUpdated={(configured) => {
+            setServerLiveConfigured(configured);
+            if (configured) {
+              lastAutoScanKeyRef.current = '';
+            }
+          }}
+          onRunTestScan={async () => {
+            await runLiveMetaSearch({ forceRefresh: true });
+          }}
           onImportXmlFeed={handleImportXmlFeed}
           onClose={() => setShowLiveSourceModal(false)}
         />

@@ -63,19 +63,88 @@ async function cleanupDemoSeedListings() {
   return cleanupPromise;
 }
 
-async function requireAuth(req, res, next) {
+const ADMIN_EMAILS = new Set(
+  (process.env.ADMIN_EMAILS || 'tclteknoloji@gmail.com')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+function isAdminUser(decoded) {
+  const email = String(decoded?.email || '').trim().toLowerCase();
+  return Boolean(email && decoded?.email_verified === true && ADMIN_EMAILS.has(email));
+}
+
+async function verifyBearerToken(req) {
   const header = req.headers.authorization || '';
   const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
+  if (!match) return null;
+  try {
+    return await adminAuth.verifyIdToken(match[1]);
+  } catch {
+    return null;
+  }
+}
+
+async function requireAuth(req, res, next) {
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
     return res.status(401).json({ error: 'Oturum doğrulaması gerekli.' });
   }
-  try {
-    const decoded = await adminAuth.verifyIdToken(match[1]);
-    req.user = decoded;
-    return next();
-  } catch {
-    return res.status(401).json({ error: 'Geçersiz veya süresi dolmuş oturum.' });
+  req.user = decoded;
+  return next();
+}
+
+async function requireAdmin(req, res, next) {
+  const decoded = await verifyBearerToken(req);
+  if (!decoded) {
+    return res.status(401).json({ error: 'Yönetici oturumu gerekli.' });
   }
+  if (!isAdminUser(decoded)) {
+    return res.status(403).json({ error: 'Bu işlem yalnızca uygulama yöneticisine açıktır.' });
+  }
+  req.user = decoded;
+  return next();
+}
+
+function maskApiKey(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return '••••••••';
+  return `${s.slice(0, 5)}••••${s.slice(-4)}`;
+}
+
+const LIVE_CONFIG_DOC_PATH = 'systemConfig/liveSearch';
+let cachedLiveConfig = null;
+let cachedLiveConfigAt = 0;
+
+async function getLiveSearchConfig(bypassCache = false) {
+  if (!bypassCache && cachedLiveConfig && Date.now() - cachedLiveConfigAt < 30_000) {
+    return cachedLiveConfig;
+  }
+  let stored = {};
+  try {
+    const snap = await adminDb.doc(LIVE_CONFIG_DOC_PATH).get();
+    if (snap.exists) {
+      stored = snap.data() || {};
+    }
+  } catch (err) {
+    console.error('Failed to read systemConfig/liveSearch:', err?.message || err);
+  }
+
+  const serperApiKey = String(process.env.SERPER_API_KEY || stored.serperApiKey || '').trim();
+  const tavilyApiKey = String(process.env.TAVILY_API_KEY || stored.tavilyApiKey || '').trim();
+  const primaryProvider = stored.primaryProvider === 'serper' ? 'serper' : 'tavily';
+
+  cachedLiveConfig = {
+    serperApiKey,
+    tavilyApiKey,
+    primaryProvider,
+    updatedAt: stored.updatedAt || null,
+    updatedBy: stored.updatedBy || null,
+  };
+  cachedLiveConfigAt = Date.now();
+  return cachedLiveConfig;
 }
 
 const app = express();
@@ -252,6 +321,121 @@ function isSafePublicHttpsUrl(raw) {
   }
 }
 
+app.get('/api/live-search/status', async (req, res) => {
+  const [cfg, decoded] = await Promise.all([
+    getLiveSearchConfig(),
+    verifyBearerToken(req),
+  ]);
+  const providersCount = (cfg.serperApiKey ? 1 : 0) + (cfg.tavilyApiKey ? 1 : 0);
+  return res.json({
+    configured: providersCount > 0,
+    providersCount,
+    isAdmin: Boolean(decoded && isAdminUser(decoded)),
+  });
+});
+
+app.get('/api/admin/live-config', requireAdmin, async (_req, res) => {
+  const cfg = await getLiveSearchConfig(true);
+  return res.json({
+    isAdmin: true,
+    primaryProvider: cfg.primaryProvider,
+    hasSerperKey: Boolean(cfg.serperApiKey),
+    serperKeyMasked: maskApiKey(cfg.serperApiKey),
+    hasTavilyKey: Boolean(cfg.tavilyApiKey),
+    tavilyKeyMasked: maskApiKey(cfg.tavilyApiKey),
+    updatedAt: cfg.updatedAt,
+  });
+});
+
+app.post('/api/admin/live-config', requireAdmin, async (req, res) => {
+  const incomingSerper =
+    typeof req.body?.serperApiKey === 'string' ? req.body.serperApiKey.trim() : undefined;
+  const incomingTavily =
+    typeof req.body?.tavilyApiKey === 'string' ? req.body.tavilyApiKey.trim() : undefined;
+  const clearSerper = Boolean(req.body?.clearSerper);
+  const clearTavily = Boolean(req.body?.clearTavily);
+  const primaryProvider =
+    req.body?.primaryProvider === 'serper'
+      ? 'serper'
+      : req.body?.primaryProvider === 'tavily'
+      ? 'tavily'
+      : undefined;
+
+  if (incomingSerper && (incomingSerper.length < 10 || incomingSerper.length > 256)) {
+    return res.status(400).json({ error: 'Geçerli bir Serper.dev API anahtarı girin.' });
+  }
+  if (incomingTavily && (incomingTavily.length < 10 || incomingTavily.length > 256)) {
+    return res.status(400).json({ error: 'Geçerli bir Tavily API anahtarı girin.' });
+  }
+
+  try {
+    const docRef = adminDb.doc(LIVE_CONFIG_DOC_PATH);
+    const prevSnap = await docRef.get();
+    const prev = prevSnap.exists ? prevSnap.data() || {} : {};
+
+    const nextSerper = clearSerper
+      ? ''
+      : incomingSerper
+      ? incomingSerper
+      : String(prev.serperApiKey || '');
+    const nextTavily = clearTavily
+      ? ''
+      : incomingTavily
+      ? incomingTavily
+      : String(prev.tavilyApiKey || '');
+    const nextPrimary =
+      primaryProvider ||
+      (prev.primaryProvider === 'serper' || prev.primaryProvider === 'tavily'
+        ? prev.primaryProvider
+        : nextTavily
+        ? 'tavily'
+        : 'serper');
+
+    const updatedAt = new Date().toISOString();
+    await docRef.set(
+      {
+        serperApiKey: nextSerper,
+        tavilyApiKey: nextTavily,
+        primaryProvider: nextPrimary,
+        updatedAt,
+        updatedBy: req.user.email || req.user.uid,
+      },
+      { merge: true }
+    );
+
+    const cfg = await getLiveSearchConfig(true);
+    return res.json({
+      saved: true,
+      configured: Boolean(cfg.serperApiKey || cfg.tavilyApiKey),
+      primaryProvider: cfg.primaryProvider,
+      hasSerperKey: Boolean(cfg.serperApiKey),
+      serperKeyMasked: maskApiKey(cfg.serperApiKey),
+      hasTavilyKey: Boolean(cfg.tavilyApiKey),
+      tavilyKeyMasked: maskApiKey(cfg.tavilyApiKey),
+      updatedAt: cfg.updatedAt,
+    });
+  } catch (err) {
+    console.error('Failed to save admin live-config:', err?.message || err);
+    return res.status(500).json({ error: 'Yönetici ayarları kaydedilemedi.' });
+  }
+});
+
+app.post('/api/admin/clear-cache', requireAdmin, async (_req, res) => {
+  try {
+    const snap = await adminDb.collection('searchCache').limit(200).get();
+    if (snap.empty) return res.json({ cleared: 0 });
+    const batch = adminDb.batch();
+    for (const d of snap.docs) {
+      batch.delete(d.ref);
+    }
+    await batch.commit();
+    return res.json({ cleared: snap.size });
+  } catch (err) {
+    console.error('Failed to clear searchCache:', err?.message || err);
+    return res.status(500).json({ error: 'Önbellek temizlenemedi.' });
+  }
+});
+
 app.post('/api/live-search', async (req, res) => {
   const transactionType = req.body?.transactionType === 'kiralik' ? 'kiralik' : 'satilik';
   const city = String(req.body?.city || '').trim().slice(0, 60);
@@ -260,28 +444,33 @@ app.post('/api/live-search', async (req, res) => {
   const rooms = String(req.body?.rooms || 'all').trim().slice(0, 16);
   const lat = Number(req.body?.lat);
   const lng = Number(req.body?.lng);
-  const forceRefresh = Boolean(req.body?.forceRefresh);
 
-  const requestedProvider = req.body?.provider === 'tavily' ? 'tavily' : 'serper';
-  const headerKey = String(req.headers['x-search-api-key'] || '').trim();
-  const envSerper = process.env.SERPER_API_KEY || '';
-  const envTavily = process.env.TAVILY_API_KEY || '';
+  // Only verified admin can bypass the 6-hour shared cache (protects free quota)
+  let forceRefresh = false;
+  if (req.body?.forceRefresh) {
+    const decoded = await verifyBearerToken(req);
+    if (decoded && isAdminUser(decoded)) {
+      forceRefresh = true;
+    }
+  }
 
-  const provider =
-    headerKey
-      ? requestedProvider
-      : envSerper
-      ? 'serper'
-      : envTavily
-      ? 'tavily'
-      : requestedProvider;
-  const apiKey = headerKey || (provider === 'serper' ? envSerper : envTavily);
+  const cfg = await getLiveSearchConfig();
+  const providerQueue =
+    cfg.primaryProvider === 'serper'
+      ? [
+          ...(cfg.serperApiKey ? [{ id: 'serper', key: cfg.serperApiKey }] : []),
+          ...(cfg.tavilyApiKey ? [{ id: 'tavily', key: cfg.tavilyApiKey }] : []),
+        ]
+      : [
+          ...(cfg.tavilyApiKey ? [{ id: 'tavily', key: cfg.tavilyApiKey }] : []),
+          ...(cfg.serperApiKey ? [{ id: 'serper', key: cfg.serperApiKey }] : []),
+        ];
 
   const cacheKey = slugifyTr(
     `${city || 'turkiye'}_${district || 'all'}_${transactionType}_${propertyType}_${rooms}`
   ).slice(0, 120);
 
-  // 1. Check 6-hour Firestore search cache first (0 API credits spent!)
+  // 1. Check 6-hour Firestore shared search cache first (0 API credits spent!)
   if (!forceRefresh) {
     try {
       const cacheSnap = await adminDb.collection('searchCache').doc(cacheKey).get();
@@ -290,9 +479,10 @@ app.post('/api/live-search', async (req, res) => {
         const ageMs = Date.now() - Number(cached?.updatedAtMs || 0);
         if (ageMs < CACHE_TTL_MS && Array.isArray(cached?.listings) && cached.listings.length > 0) {
           return res.json({
+            configured: true,
             listings: cached.listings,
             cached: true,
-            provider: cached.provider || provider,
+            provider: cached.provider || cfg.primaryProvider,
             updatedAt: cached.updatedAt,
           });
         }
@@ -302,11 +492,12 @@ app.post('/api/live-search', async (req, res) => {
     }
   }
 
-  if (!apiKey) {
-    return res.status(400).json({
-      needsKey: true,
-      error:
-        'Canlı çoklu-site taraması için ücretsiz bir Serper.dev (2.500 ücretsiz Google araması) veya Tavily (aylık 1.000 ücretsiz arama) API anahtarı girin.',
+  if (providerQueue.length === 0) {
+    return res.json({
+      configured: false,
+      listings: [],
+      cached: false,
+      message: 'Canlı çoklu-site taraması henüz etkinleştirilmedi.',
     });
   }
 
@@ -320,40 +511,48 @@ app.post('/api/live-search', async (req, res) => {
     lng: Number.isFinite(lng) ? lng : 28.9784,
   };
 
-  try {
-    const listings =
-      provider === 'tavily'
-        ? await searchViaTavily(apiKey, ctx)
-        : await searchViaSerper(apiKey, ctx);
+  let lastErr = null;
+  for (const entry of providerQueue) {
+    try {
+      const listings =
+        entry.id === 'tavily'
+          ? await searchViaTavily(entry.key, ctx)
+          : await searchViaSerper(entry.key, ctx);
 
-    const updatedAt = new Date().toISOString();
-    if (listings.length > 0) {
-      await adminDb
-        .collection('searchCache')
-        .doc(cacheKey)
-        .set({
-          listings,
-          provider,
-          updatedAt,
-          updatedAtMs: Date.now(),
-        })
-        .catch(() => {});
+      const updatedAt = new Date().toISOString();
+      if (listings.length > 0) {
+        await adminDb
+          .collection('searchCache')
+          .doc(cacheKey)
+          .set({
+            listings,
+            provider: entry.id,
+            updatedAt,
+            updatedAtMs: Date.now(),
+          })
+          .catch(() => {});
+      }
+
+      return res.json({
+        configured: true,
+        listings,
+        cached: false,
+        provider: entry.id,
+        updatedAt,
+      });
+    } catch (err) {
+      lastErr = err;
+      console.warn(`Live search provider ${entry.id} failed, trying fallback:`, err?.message || err);
     }
-
-    return res.json({
-      listings,
-      cached: false,
-      provider,
-      updatedAt,
-    });
-  } catch (err) {
-    return res.status(502).json({
-      error: err instanceof Error ? err.message : 'Canlı arama sağlayıcısına ulaşılamadı.',
-    });
   }
+
+  return res.status(502).json({
+    configured: true,
+    error: lastErr instanceof Error ? lastErr.message : 'Canlı arama sağlayıcısına ulaşılamadı.',
+  });
 });
 
-app.post('/api/feeds/import', requireAuth, async (req, res) => {
+app.post('/api/feeds/import', requireAdmin, async (req, res) => {
   const feedUrl = String(req.body?.feedUrl || '').trim();
   if (!isSafePublicHttpsUrl(feedUrl)) {
     return res.status(400).json({

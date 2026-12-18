@@ -260,6 +260,8 @@ export async function searchViaTavily(apiKey, ctx) {
       ? 'müstakil ev'
       : ctx.propertyType === 'rezidans'
       ? 'rezidans'
+      : ctx.propertyType === 'dubleks'
+      ? 'dubleks'
       : 'daire';
   const roomWord = ctx.rooms && ctx.rooms !== 'all' ? ` ${ctx.rooms}` : '';
   const loc = [ctx.city, ctx.district].filter(Boolean).join(' ');
@@ -271,7 +273,7 @@ export async function searchViaTavily(apiKey, ctx) {
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      query: `${loc} ${txWord} ${typeWord}${roomWord} ilan fiyat TL`,
+      query: `${loc} ${txWord} ${typeWord}${roomWord} fiyat TL`,
       max_results: 20,
       search_depth: 'basic',
       include_domains: META_PORTALS.map((p) => p.host),

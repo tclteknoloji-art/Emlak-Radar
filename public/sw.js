@@ -1,4 +1,4 @@
-const CACHE_NAME = 'emlak-radari-v3';
+const CACHE_NAME = 'emlak-radari-v4';
 const STATIC_ASSETS = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
