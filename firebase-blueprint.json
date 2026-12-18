@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "Listing": {
+      "title": "Residential Property Listing",
+      "description": "Aggregated Turkish residential (daire/ev) listing from Sahibinden, Hepsiemlak, Emlakjet, or Emlak24.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 180 },
+        "portal": { "type": "string", "pattern": "^(sahibinden|hepsiemlak|emlakjet|emlak24)$" },
+        "portalLabel": { "type": "string", "maxLength": 40 },
+        "transactionType": { "type": "string", "pattern": "^(satilik|kiralik)$" },
+        "propertyType": { "type": "string", "pattern": "^(daire|rezidans|mustakil-ev|villa|dubleks)$" },
+        "price": { "type": "number" },
+        "currency": { "type": "string", "pattern": "^TRY$" },
+        "city": { "type": "string", "maxLength": 60 },
+        "citySlug": { "type": "string", "maxLength": 60 },
+        "district": { "type": "string", "maxLength": 60 },
+        "districtSlug": { "type": "string", "maxLength": 60 },
+        "neighborhood": { "type": "string", "maxLength": 100 },
+        "addressText": { "type": "string", "maxLength": 200 },
+        "rooms": { "type": "string", "maxLength": 20 },
+        "areaSqm": { "type": "number" },
+        "floor": { "type": "string", "maxLength": 30 },
+        "buildingAge": { "type": "string", "maxLength": 30 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 400 },
+        "sourceUrl": { "type": "string", "maxLength": 600 },
+        "publishedAt": { "type": "string", "maxLength": 40 },
+        "isSeed": { "type": "boolean" },
+        "ownerId": { "type": "string", "maxLength": 128 }
+      },
+      "required": [
+        "title",
+        "portal",
+        "portalLabel",
+        "transactionType",
+        "propertyType",
+        "price",
+        "currency",
+        "city",
+        "citySlug",
+        "district",
+        "districtSlug",
+        "addressText",
+        "rooms",
+        "areaSqm",
+        "lat",
+        "lng",
+        "sourceUrl",
+        "publishedAt"
+      ]
+    },
+    "Favorite": {
+      "title": "User Favorite Listing",
+      "description": "A residential listing bookmarked by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "listingId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 180 },
+        "price": { "type": "number" },
+        "portal": { "type": "string", "pattern": "^(sahibinden|hepsiemlak|emlakjet|emlak24)$" },
+        "transactionType": { "type": "string", "pattern": "^(satilik|kiralik)$" },
+        "city": { "type": "string", "maxLength": 60 },
+        "district": { "type": "string", "maxLength": 60 },
+        "sourceUrl": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId",
+        "listingId",
+        "title",
+        "price",
+        "portal",
+        "transactionType",
+        "city",
+        "district",
+        "sourceUrl",
+        "createdAt"
+      ]
+    },
+    "SavedSearch": {
+      "title": "User Saved Search Filter",
+      "description": "A saved residential search filter preset for quick recall.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 100 },
+        "transactionType": { "type": "string", "pattern": "^(satilik|kiralik)$" },
+        "citySlug": { "type": "string", "maxLength": 60 },
+        "districtSlug": { "type": "string", "maxLength": 60 },
+        "sortBy": { "type": "string", "pattern": "^(date_desc|date_asc|price_asc|price_desc|distance_asc)$" },
+        "propertyType": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId",
+        "label",
+        "transactionType",
+        "citySlug",
+        "sortBy",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/listings/{listingId}": {
+      "schema": "Listing",
+      "description": "Public residential catalog written via server Admin SDK and read by visitors."
+    },
+    "/favorites/{favoriteId}": {
+      "schema": "Favorite",
+      "description": "Private per-user saved favorite listings owned by ownerId."
+    },
+    "/savedSearches/{searchId}": {
+      "schema": "SavedSearch",
+      "description": "Private per-user saved search criteria owned by ownerId."
+    }
+  }
+}

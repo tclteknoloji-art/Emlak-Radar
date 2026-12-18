@@ -1,0 +1,1171 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  query,
+  setDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  Bookmark,
+  Compass,
+  Crosshair,
+  Download,
+  ExternalLink,
+  Heart,
+  LogIn,
+  LogOut,
+  Map as MapIcon,
+  Plus,
+  Radar,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+} from 'lucide-react';
+import turkeyCitiesRaw from './data/turkeyCities.json';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase';
+import type {
+  CityItem,
+  FavoriteDoc,
+  Listing,
+  MobileTab,
+  PortalId,
+  PropertyType,
+  SavedSearchDoc,
+  SortOption,
+  TransactionType,
+} from './types';
+import {
+  buildPortalLinks,
+  haversineKm,
+  PORTAL_META,
+  PROPERTY_TYPE_OPTIONS,
+} from './utils/portals';
+import { ListingCard } from './components/ListingCard';
+import { RadarMap } from './components/RadarMap';
+import { AddListingModal } from './components/AddListingModal';
+
+const TURKEY_CITIES = turkeyCitiesRaw as CityItem[];
+const DEFAULT_CENTER = { lat: 40.9854, lng: 29.0279 }; // Kadıköy, İstanbul
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+export function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authNotice, setAuthNotice] = useState<{ message: string; standaloneUrl?: string } | null>(
+    null
+  );
+
+  // Domain Data from Firestore
+  const [listings, setListings] = useState<Listing[]>([]);
+  const [loadingListings, setLoadingListings] = useState(true);
+  const [firestoreError, setFirestoreError] = useState<string | null>(null);
+  const [favorites, setFavorites] = useState<FavoriteDoc[]>([]);
+  const [savedSearches, setSavedSearches] = useState<SavedSearchDoc[]>([]);
+
+  // Filter & Sort State
+  const [transactionType, setTransactionType] = useState<TransactionType>('satilik');
+  const [citySlug, setCitySlug] = useState<string>('all');
+  const [districtSlug, setDistrictSlug] = useState<string>('all');
+  const [propertyType, setPropertyType] = useState<'all' | PropertyType>('all');
+  const [portalFilter, setPortalFilter] = useState<'all' | PortalId>('all');
+  const [sortBy, setSortBy] = useState<SortOption>('date_desc');
+  const [searchText, setSearchText] = useState('');
+
+  // Radar & Map State
+  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [radiusKm, setRadiusKm] = useState<number | null>(10);
+  const [locating, setLocating] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [selectedListingId, setSelectedListingId] = useState<string | null>(null);
+
+  // UI Navigation & Modals
+  const [activeTab, setActiveTab] = useState<MobileTab>('kesfet');
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1080px)').matches : false
+  );
+
+  const bootstrapTriggeredRef = useRef(false);
+  const inFlightFavRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1080px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  };
+
+  // Capture PWA beforeinstallprompt
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+
+  // Fast initial Firestore fetch via /api/listings + realtime Firestore Web SDK listener
+  useEffect(() => {
+    let active = true;
+    fetch('/api/listings')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.listings?.length) return;
+        setListings((prev) => (prev.length === 0 ? (data.listings as Listing[]) : prev));
+        setLoadingListings(false);
+      })
+      .catch(() => {});
+
+    const unsub = onSnapshot(
+      collection(db, 'listings'),
+      (snap) => {
+        const docs: Listing[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Listing, 'id'>),
+        }));
+        if (docs.length > 0) {
+          setListings(docs);
+          setLoadingListings(false);
+          setFirestoreError(null);
+        } else if (!bootstrapTriggeredRef.current) {
+          bootstrapTriggeredRef.current = true;
+          fetch('/api/bootstrap', { method: 'POST' }).catch(() => {});
+        }
+      },
+      (err) => {
+        setLoadingListings(false);
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'listings');
+        } catch {
+          // Handled gracefully when initial /api/listings already hydrated
+        }
+      }
+    );
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  // Auth state + scoped private Firestore listeners
+  useEffect(() => {
+    let unsubFavs: Unsubscribe | null = null;
+    let unsubSearches: Unsubscribe | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
+      unsubFavs?.();
+      unsubSearches?.();
+      unsubFavs = null;
+      unsubSearches = null;
+      setUser(currentUser);
+
+      if (!currentUser) {
+        setFavorites([]);
+        setSavedSearches([]);
+        return;
+      }
+
+      setAuthNotice(null);
+
+      const favQ = query(
+        collection(db, 'favorites'),
+        where('ownerId', '==', currentUser.uid)
+      );
+      unsubFavs = onSnapshot(
+        favQ,
+        (snap) => {
+          setFavorites(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<FavoriteDoc, 'id'>),
+            }))
+          );
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'favorites');
+          } catch {
+            // logged cleanly
+          }
+        }
+      );
+
+      const searchQ = query(
+        collection(db, 'savedSearches'),
+        where('ownerId', '==', currentUser.uid)
+      );
+      unsubSearches = onSnapshot(
+        searchQ,
+        (snap) => {
+          setSavedSearches(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<SavedSearchDoc, 'id'>),
+            }))
+          );
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'savedSearches');
+          } catch {
+            // logged cleanly
+          }
+        }
+      );
+    });
+
+    return () => {
+      unsubAuth();
+      unsubFavs?.();
+      unsubSearches?.();
+    };
+  }, []);
+
+  const selectedCity = useMemo(
+    () => (citySlug === 'all' ? null : TURKEY_CITIES.find((c) => c.slug === citySlug) || null),
+    [citySlug]
+  );
+
+  const selectedDistrict = useMemo(
+    () =>
+      !selectedCity || districtSlug === 'all'
+        ? null
+        : selectedCity.towns.find((t) => t.slug === districtSlug) || null,
+    [selectedCity, districtSlug]
+  );
+
+  const favoriteIds = useMemo(() => new Set(favorites.map((f) => f.listingId)), [favorites]);
+
+  const portalLinks = useMemo(
+    () =>
+      buildPortalLinks({
+        transactionType,
+        citySlug: citySlug === 'all' ? '' : citySlug,
+        districtSlug: districtSlug === 'all' ? '' : districtSlug,
+        propertyType,
+        sortBy,
+      }),
+    [transactionType, citySlug, districtSlug, propertyType, sortBy]
+  );
+
+  const filteredListings = useMemo(() => {
+    const q = searchText.trim().toLocaleLowerCase('tr-TR');
+
+    const enriched = listings
+      .filter((item) => item.transactionType === transactionType)
+      .filter((item) => (citySlug === 'all' ? true : item.citySlug === citySlug))
+      .filter((item) => (districtSlug === 'all' ? true : item.districtSlug === districtSlug))
+      .filter((item) => (propertyType === 'all' ? true : item.propertyType === propertyType))
+      .filter((item) => (portalFilter === 'all' ? true : item.portal === portalFilter))
+      .filter((item) => {
+        if (!q) return true;
+        const hay = `${item.title} ${item.addressText} ${item.rooms} ${item.portalLabel}`.toLocaleLowerCase('tr-TR');
+        return hay.includes(q);
+      })
+      .map((item) => ({
+        ...item,
+        distanceKm: userLocation
+          ? haversineKm(userLocation.lat, userLocation.lng, item.lat, item.lng)
+          : undefined,
+      }))
+      .filter((item) => {
+        if (!userLocation || radiusKm === null) return true;
+        return typeof item.distanceKm === 'number' && item.distanceKm <= radiusKm;
+      });
+
+    enriched.sort((a, b) => {
+      switch (sortBy) {
+        case 'price_asc':
+          return a.price - b.price;
+        case 'price_desc':
+          return b.price - a.price;
+        case 'date_asc':
+          return Date.parse(a.publishedAt) - Date.parse(b.publishedAt);
+        case 'distance_asc':
+          return (a.distanceKm ?? 99999) - (b.distanceKm ?? 99999);
+        case 'date_desc':
+        default:
+          return Date.parse(b.publishedAt) - Date.parse(a.publishedAt);
+      }
+    });
+
+    return enriched;
+  }, [
+    listings,
+    transactionType,
+    citySlug,
+    districtSlug,
+    propertyType,
+    portalFilter,
+    searchText,
+    userLocation,
+    radiusKm,
+    sortBy,
+  ]);
+
+  const mapCamera = useMemo(() => {
+    if (selectedListingId) {
+      const target = filteredListings.find((l) => l.id === selectedListingId);
+      if (target) return { center: { lat: target.lat, lng: target.lng }, zoom: 14 };
+    }
+    if (userLocation) {
+      const z = radiusKm && radiusKm <= 5 ? 13 : radiusKm && radiusKm <= 15 ? 12 : 10;
+      return { center: userLocation, zoom: z };
+    }
+    if (selectedDistrict) {
+      return {
+        center: { lat: selectedDistrict.latitude, lng: selectedDistrict.longitude },
+        zoom: 13,
+      };
+    }
+    if (selectedCity) {
+      return {
+        center: { lat: selectedCity.latitude, lng: selectedCity.longitude },
+        zoom: 11,
+      };
+    }
+    if (filteredListings.length > 0) {
+      return {
+        center: { lat: filteredListings[0].lat, lng: filteredListings[0].lng },
+        zoom: 6,
+      };
+    }
+    return { center: DEFAULT_CENTER, zoom: 6 };
+  }, [selectedListingId, filteredListings, userLocation, radiusKm, selectedDistrict, selectedCity]);
+
+  async function ensureSignedIn(): Promise<User | null> {
+    if (auth.currentUser) return auth.currentUser;
+    const res = await signInWithGoogle();
+    if (res.user) {
+      setAuthNotice(null);
+      return res.user;
+    }
+    if (res.error) {
+      setAuthNotice({
+        message: res.error,
+        standaloneUrl: res.needsStandaloneWindow ? res.standaloneUrl : undefined,
+      });
+    }
+    return null;
+  }
+
+  async function handleToggleFavorite(listing: Listing) {
+    if (inFlightFavRef.current.has(listing.id)) return;
+    inFlightFavRef.current.add(listing.id);
+    try {
+      const activeUser = await ensureSignedIn();
+      if (!activeUser) return;
+
+      const existing = favorites.find((f) => f.listingId === listing.id);
+      if (existing) {
+        await deleteDoc(doc(db, 'favorites', existing.id));
+        showToast('Favorilerden çıkarıldı.');
+      } else {
+        const favId = `${activeUser.uid}_${listing.id}`;
+        await setDoc(doc(db, 'favorites', favId), {
+          ownerId: activeUser.uid,
+          listingId: listing.id,
+          title: listing.title.slice(0, 180),
+          price: listing.price,
+          portal: listing.portal,
+          transactionType: listing.transactionType,
+          city: listing.city,
+          district: listing.district,
+          sourceUrl: listing.sourceUrl,
+          createdAt: new Date().toISOString(),
+        });
+        showToast('Favorilere kaydedildi.');
+      }
+    } catch (err) {
+      showToast('Favori güncellenemedi.');
+      try {
+        handleFirestoreError(err, OperationType.WRITE, 'favorites');
+      } catch {
+        // handled
+      }
+    } finally {
+      inFlightFavRef.current.delete(listing.id);
+    }
+  }
+
+  async function handleSaveSearch() {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) return;
+
+    const txLabel = transactionType === 'satilik' ? 'Satılık' : 'Kiralık';
+    const locLabel = selectedDistrict
+      ? `${selectedCity?.name} / ${selectedDistrict.name}`
+      : selectedCity
+      ? selectedCity.name
+      : 'Tüm Türkiye';
+    const label = `${locLabel} · ${txLabel}`.slice(0, 100);
+    const id = `${activeUser.uid}_${Date.now()}`;
+
+    try {
+      await setDoc(doc(db, 'savedSearches', id), {
+        ownerId: activeUser.uid,
+        label,
+        transactionType,
+        citySlug,
+        districtSlug,
+        sortBy,
+        propertyType,
+        createdAt: new Date().toISOString(),
+      });
+      showToast('Arama kriteri kaydedildi.');
+    } catch (err) {
+      showToast('Arama kaydedilemedi.');
+      try {
+        handleFirestoreError(err, OperationType.CREATE, 'savedSearches');
+      } catch {
+        // handled
+      }
+    }
+  }
+
+  async function handleDeleteSavedSearch(id: string) {
+    try {
+      await deleteDoc(doc(db, 'savedSearches', id));
+      showToast('Kayıtlı arama silindi.');
+    } catch (err) {
+      try {
+        handleFirestoreError(err, OperationType.DELETE, `savedSearches/${id}`);
+      } catch {
+        // handled
+      }
+    }
+  }
+
+  function applySavedSearch(s: SavedSearchDoc) {
+    setTransactionType(s.transactionType);
+    setCitySlug(s.citySlug || 'all');
+    setDistrictSlug(s.districtSlug || 'all');
+    setSortBy(s.sortBy || 'date_desc');
+    setPropertyType((s.propertyType as 'all' | PropertyType) || 'all');
+    setUserLocation(null);
+    setActiveTab('kesfet');
+    showToast(`"${s.label}" uygulandı.`);
+  }
+
+  function handleLocateUser() {
+    if (!navigator.geolocation) {
+      setLocationError('Tarayıcınız GPS konum servisini desteklemiyor.');
+      return;
+    }
+    setLocating(true);
+    setLocationError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        setLocating(false);
+
+        const insideTurkey = lat >= 35.5 && lat <= 42.5 && lng >= 25.5 && lng <= 45.0;
+        if (!insideTurkey) {
+          setUserLocation({ lat, lng });
+          setRadiusKm(null);
+          setSortBy('distance_asc');
+          setLocationError(
+            'Konumunuz Türkiye sınırları dışında görünüyor. Yakın ilanları görmek için Kadıköy radarını deneyebilirsiniz.'
+          );
+          return;
+        }
+
+        setUserLocation({ lat, lng });
+        setCitySlug('all');
+        setDistrictSlug('all');
+        setRadiusKm(10);
+        setSortBy('distance_asc');
+        showToast('Konumunuz alındı! Yakındaki konutlar sıralandı.');
+      },
+      () => {
+        setLocating(false);
+        setLocationError('Konum izni alınamadı. Dilerseniz örnek Kadıköy konumuyla radar modunu test edebilirsiniz.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  }
+
+  function handleUseSampleRadarLocation() {
+    setLocationError(null);
+    setUserLocation({ lat: 40.9854, lng: 29.0279 });
+    setCitySlug('all');
+    setDistrictSlug('all');
+    setRadiusKm(10);
+    setSortBy('distance_asc');
+    showToast('Kadıköy (İstanbul) merkezli 10 km radar aktif.');
+  }
+
+  function clearRadarLocation() {
+    setUserLocation(null);
+    setLocationError(null);
+    if (sortBy === 'distance_asc') setSortBy('date_desc');
+  }
+
+  async function handleCreateListing(payload: Record<string, unknown>) {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) throw new Error('İlan eklemek için Google ile giriş yapmalısınız.');
+    const token = await activeUser.getIdToken();
+    const res = await fetch('/api/listings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'İlan kaydedilemedi.');
+    showToast('Yeni konut ilanı radara eklendi!');
+  }
+
+  async function handleBatchConnectorImport(items: Record<string, unknown>[]) {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) throw new Error('Toplu aktarım için Google ile giriş yapmalısınız.');
+    const token = await activeUser.getIdToken();
+    const res = await fetch('/api/connectors/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ items }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Aktarım başarısız.');
+    showToast(`${data.imported} konut ilanı içe aktarıldı.`);
+    return { imported: data.imported, rejected: data.rejected || 0 };
+  }
+
+  async function handleDeleteOwnListing(listing: Listing) {
+    if (!auth.currentUser) return;
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch(`/api/listings/${encodeURIComponent(listing.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error('Silinemedi');
+      showToast('İlan kaldırıldı.');
+    } catch {
+      showToast('İlan silinemedi.');
+    }
+  }
+
+  async function handleInstallPwa() {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      setInstallPrompt(null);
+      showToast('Emlak Radarı ana ekrana eklendi!');
+    }
+  }
+
+  const favoriteListings = useMemo(() => {
+    const byId = new Map(listings.map((l) => [l.id, l]));
+    return favorites
+      .map((fav) => byId.get(fav.listingId))
+      .filter((x): x is Listing => Boolean(x));
+  }, [favorites, listings]);
+
+  const activeLocationLabel = userLocation
+    ? `Konum Radarı (${radiusKm ? `${radiusKm} km` : 'Tüm mesafe'})`
+    : selectedDistrict
+    ? `${selectedCity?.name} · ${selectedDistrict.name}`
+    : selectedCity
+    ? selectedCity.name
+    : 'Türkiye Geneli';
+
+  return (
+    <div className="app-shell">
+      <header className="top-header">
+        <div className="header-inner">
+          <div className="brand-lockup">
+            <img src="/icons/icon-192.png" alt="Emlak Radarı" className="brand-logo" />
+            <div className="brand-text">
+              <h1>Emlak Radarı</h1>
+              <p>Türkiye Konut İlanları · Tek Ekran</p>
+            </div>
+          </div>
+
+          <div className="header-actions">
+            {installPrompt && (
+              <button
+                id="btn-install-pwa"
+                type="button"
+                className="install-pwa-btn"
+                onClick={handleInstallPwa}
+              >
+                <Download size={15} />
+                <span>Uygulamayı Kur</span>
+              </button>
+            )}
+
+            <button
+              id="btn-open-add-listing"
+              type="button"
+              className="add-listing-btn"
+              onClick={() => setShowAddModal(true)}
+            >
+              <Plus size={16} />
+              <span>İlan Ekle</span>
+            </button>
+
+            {user ? (
+              <button
+                id="btn-sign-out"
+                type="button"
+                className="auth-pill-btn"
+                onClick={() => signOutUser()}
+                title={`${user.displayName || user.email} — Çıkış yap`}
+              >
+                {user.photoURL && <img src={user.photoURL} alt="" className="auth-avatar" />}
+                <LogOut size={15} />
+              </button>
+            ) : (
+              <button
+                id="btn-sign-in"
+                type="button"
+                className="auth-pill-btn"
+                onClick={() => ensureSignedIn()}
+              >
+                <LogIn size={15} />
+                <span>Giriş</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {authNotice && (
+          <div className="auth-notice-banner" role="alert">
+            <span>{authNotice.message}</span>
+            {authNotice.standaloneUrl && (
+              <a
+                href={authNotice.standaloneUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="standalone-signin-link"
+              >
+                <span>Tarayıcıda Aç ve Giriş Yap</span>
+                <ExternalLink size={13} />
+              </a>
+            )}
+          </div>
+        )}
+      </header>
+
+      {(activeTab === 'kesfet' || activeTab === 'harita') && (
+        <>
+          <section className="filter-dock" aria-label="İlan Filtreleri">
+            <div className="filter-dock-inner">
+              <div className="filter-top-row">
+                <div className="tx-segmented" role="tablist" aria-label="Satılık veya Kiralık">
+                  <button
+                    id="btn-tx-satilik"
+                    type="button"
+                    role="tab"
+                    aria-selected={transactionType === 'satilik'}
+                    className={transactionType === 'satilik' ? 'active' : ''}
+                    onClick={() => setTransactionType('satilik')}
+                  >
+                    Satılık
+                  </button>
+                  <button
+                    id="btn-tx-kiralik"
+                    type="button"
+                    role="tab"
+                    aria-selected={transactionType === 'kiralik'}
+                    className={transactionType === 'kiralik' ? 'active' : ''}
+                    onClick={() => setTransactionType('kiralik')}
+                  >
+                    Kiralık
+                  </button>
+                </div>
+
+                <div className="search-input-wrap">
+                  <Search size={16} color="#64748B" />
+                  <input
+                    id="input-search-query"
+                    type="search"
+                    placeholder="Mahalle, başlık, oda (ör. 3+1, Moda, metro)..."
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="filter-controls-row">
+                <div className="select-box">
+                  <label htmlFor="select-city">İl (81 İl)</label>
+                  <select
+                    id="select-city"
+                    value={citySlug}
+                    onChange={(e) => {
+                      setCitySlug(e.target.value);
+                      setDistrictSlug('all');
+                      clearRadarLocation();
+                    }}
+                  >
+                    <option value="all">Tüm Türkiye</option>
+                    {TURKEY_CITIES.map((city) => (
+                      <option key={city.slug} value={city.slug}>
+                        {city.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="select-box">
+                  <label htmlFor="select-district">İlçe</label>
+                  <select
+                    id="select-district"
+                    value={districtSlug}
+                    disabled={!selectedCity}
+                    onChange={(e) => {
+                      setDistrictSlug(e.target.value);
+                      clearRadarLocation();
+                    }}
+                  >
+                    <option value="all">
+                      {selectedCity ? `${selectedCity.name} — Tüm İlçeler` : 'Önce İl Seçin'}
+                    </option>
+                    {(selectedCity?.towns || []).map((town) => (
+                      <option key={town.slug} value={town.slug}>
+                        {town.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="select-box">
+                  <label htmlFor="select-property-type">Konut Tipi</label>
+                  <select
+                    id="select-property-type"
+                    value={propertyType}
+                    onChange={(e) => setPropertyType(e.target.value as 'all' | PropertyType)}
+                  >
+                    {PROPERTY_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="select-box">
+                  <label htmlFor="select-sort">Sıralama</label>
+                  <select
+                    id="select-sort"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortOption)}
+                  >
+                    <option value="date_desc">Tarih: Yeniden Eskiye</option>
+                    <option value="date_asc">Tarih: Eskiden Yeniye</option>
+                    <option value="price_asc">Fiyat: Düşükten Yükseğe</option>
+                    <option value="price_desc">Fiyat: Yüksekten Düşüğe</option>
+                    {userLocation && <option value="distance_asc">Konuma En Yakın</option>}
+                  </select>
+                </div>
+              </div>
+
+              <div className="filter-bottom-row">
+                <div className="portal-filter-pills" role="group" aria-label="Kaynak Portal Filtresi">
+                  <button
+                    type="button"
+                    className={`portal-pill-btn ${portalFilter === 'all' ? 'active' : ''}`}
+                    onClick={() => setPortalFilter('all')}
+                  >
+                    Tüm Siteler
+                  </button>
+                  {(Object.keys(PORTAL_META) as PortalId[]).map((pid) => {
+                    const meta = PORTAL_META[pid];
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        className={`portal-pill-btn ${portalFilter === pid ? 'active' : ''}`}
+                        onClick={() => setPortalFilter(pid)}
+                      >
+                        <span className="portal-dot" style={{ background: meta.accent }} />
+                        <span>{meta.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="filter-meta-actions">
+                  <button
+                    id="btn-quick-radar"
+                    type="button"
+                    className={`radar-quick-btn ${userLocation ? 'active' : ''}`}
+                    onClick={userLocation ? clearRadarLocation : handleLocateUser}
+                  >
+                    <Crosshair size={14} />
+                    <span>{userLocation ? 'Radarı Kapat' : 'Yakınımdakiler'}</span>
+                  </button>
+
+                  <button
+                    id="btn-save-search"
+                    type="button"
+                    className="save-search-btn"
+                    onClick={handleSaveSearch}
+                  >
+                    <Bookmark size={14} />
+                    <span>Aramayı Kaydet</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="live-portals-strip" aria-label="Canlı Portal Yönlendirmeleri">
+            <div className="live-portals-card">
+              <div className="live-portals-title">
+                <strong>Canlı Portallarda Tek Tıkla Aç</strong>
+                <span>
+                  {activeLocationLabel} · {transactionType === 'satilik' ? 'Satılık' : 'Kiralık'}{' '}
+                  Konut
+                </span>
+              </div>
+              <div className="live-portals-links">
+                {portalLinks.map((pl) => (
+                  <a
+                    key={pl.id}
+                    href={pl.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="portal-launch-chip"
+                    style={{ background: pl.badgeBg, color: pl.badgeText }}
+                  >
+                    <span className="portal-dot" style={{ background: pl.accent }} />
+                    <span>{pl.label}</span>
+                    <ExternalLink size={12} />
+                  </a>
+                ))}
+              </div>
+            </div>
+          </section>
+        </>
+      )}
+
+      <main className="main-workspace">
+        {firestoreError && (
+          <div className="form-banner error" role="alert">
+            <span>{firestoreError}</span>
+          </div>
+        )}
+
+        {activeTab === 'kesfet' && (
+          <>
+            <div className="results-summary-bar">
+              <div className="results-count">
+                <strong>{filteredListings.length}</strong> konut ilanı · {activeLocationLabel}
+              </div>
+              <span className="residential-only-tag">
+                <ShieldCheck size={14} />
+                Yalnızca Daire & Ev (Ticari Hariç)
+              </span>
+            </div>
+
+            <div className="explore-layout split-desktop">
+              <div>
+                {loadingListings ? (
+                  <div className="empty-state">
+                    <Radar size={28} />
+                    <h3>Konut ilanları taranıyor...</h3>
+                    <p>Sahibinden, Hepsiemlak, Emlakjet ve Emlak24 ilanları hazırlanıyor.</p>
+                  </div>
+                ) : filteredListings.length === 0 ? (
+                  <div className="empty-state">
+                    <SlidersHorizontal size={28} />
+                    <h3>Bu filtreye uygun kayıtlı ilan bulunamadı</h3>
+                    <p>
+                      Yukarıdaki canlı portal bağlantılarıyla doğrudan ilgili ilçeyi açabilir,
+                      filtrenizi genişletebilir veya kendi bulduğunuz ilanı ekleyebilirsiniz.
+                    </p>
+                    <button
+                      type="button"
+                      className="add-listing-btn"
+                      onClick={() => {
+                        setCitySlug('all');
+                        setDistrictSlug('all');
+                        setPropertyType('all');
+                        setPortalFilter('all');
+                        setSearchText('');
+                        clearRadarLocation();
+                      }}
+                    >
+                      Filtreleri Temizle
+                    </button>
+                  </div>
+                ) : (
+                  <div className="listings-grid">
+                    {filteredListings.map((item) => (
+                      <ListingCard
+                        key={item.id}
+                        listing={item}
+                        isFavorite={favoriteIds.has(item.id)}
+                        isSelected={selectedListingId === item.id}
+                        canDelete={Boolean(user && item.ownerId === user.uid && !item.isSeed)}
+                        onToggleFavorite={handleToggleFavorite}
+                        onFocusOnMap={(l) => {
+                          setSelectedListingId(l.id);
+                          if (!isDesktop) {
+                            setActiveTab('harita');
+                          }
+                        }}
+                        onDelete={handleDeleteOwnListing}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <aside className="desktop-map-sticky" aria-label="Harita Görünümü">
+                {isDesktop && (
+                  <RadarMap
+                    listings={filteredListings}
+                    center={mapCamera.center}
+                    zoom={mapCamera.zoom}
+                    userLocation={userLocation}
+                    radiusKm={radiusKm}
+                    onRadiusChange={setRadiusKm}
+                    onLocateUser={handleLocateUser}
+                    onUseSampleRadarLocation={handleUseSampleRadarLocation}
+                    locating={locating}
+                    locationError={locationError}
+                    selectedId={selectedListingId}
+                    onSelectListing={(l) => setSelectedListingId(l?.id || null)}
+                    favoriteIds={favoriteIds}
+                    onToggleFavorite={handleToggleFavorite}
+                  />
+                )}
+              </aside>
+            </div>
+          </>
+        )}
+
+        {activeTab === 'harita' && (
+          <RadarMap
+            listings={filteredListings}
+            center={mapCamera.center}
+            zoom={mapCamera.zoom}
+            userLocation={userLocation}
+            radiusKm={radiusKm}
+            onRadiusChange={setRadiusKm}
+            onLocateUser={handleLocateUser}
+            onUseSampleRadarLocation={handleUseSampleRadarLocation}
+            locating={locating}
+            locationError={locationError}
+            selectedId={selectedListingId}
+            onSelectListing={(l) => setSelectedListingId(l?.id || null)}
+            favoriteIds={favoriteIds}
+            onToggleFavorite={handleToggleFavorite}
+          />
+        )}
+
+        {activeTab === 'favoriler' && (
+          <section className="panel-section">
+            <h2>Favori İlanlarım ve Kayıtlı Aramalarım</h2>
+            {!user ? (
+              <div className="empty-state">
+                <Heart size={28} />
+                <h3>Favorilerinizi cihazlar arasında senkronize edin</h3>
+                <p>
+                  Beğendiğiniz daireleri ve sık aradığınız il/ilçe kriterlerini kaydetmek için
+                  Google ile giriş yapın.
+                </p>
+                <button
+                  type="button"
+                  className="add-listing-btn"
+                  onClick={() => ensureSignedIn()}
+                >
+                  <LogIn size={16} />
+                  <span>Google ile Giriş Yap</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                <p className="panel-subtitle">
+                  Kayıtlı aramalarınız ({savedSearches.length}) ve favori konutlarınız (
+                  {favoriteListings.length})
+                </p>
+
+                {savedSearches.length > 0 && (
+                  <div className="saved-search-list" style={{ marginBottom: 20 }}>
+                    {savedSearches.map((s) => (
+                      <div key={s.id} className="saved-search-card">
+                        <div
+                          className="saved-search-info"
+                          onClick={() => applySavedSearch(s)}
+                        >
+                          <strong>{s.label}</strong>
+                          <span>
+                            Sıralama: {s.sortBy === 'price_asc' ? 'Ucuzdan Pahalıya' : s.sortBy === 'price_desc' ? 'Pahalıdan Ucuza' : 'Tarihe Göre'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="ghost-action-btn danger"
+                          onClick={() => handleDeleteSavedSearch(s.id)}
+                          aria-label="Kayıtlı aramayı sil"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {favoriteListings.length === 0 ? (
+                  <div className="empty-state">
+                    <Heart size={26} />
+                    <h3>Henüz favori ilanınız yok</h3>
+                    <p>Keşfet ekranında beğendiğiniz ilanların kalp simgesine dokunun.</p>
+                  </div>
+                ) : (
+                  <div className="listings-grid">
+                    {favoriteListings.map((item) => (
+                      <ListingCard
+                        key={item.id}
+                        listing={item}
+                        isFavorite={true}
+                        isSelected={false}
+                        canDelete={Boolean(item.ownerId === user.uid && !item.isSeed)}
+                        onToggleFavorite={handleToggleFavorite}
+                        onFocusOnMap={(l) => {
+                          setSelectedListingId(l.id);
+                          setActiveTab('harita');
+                        }}
+                        onDelete={handleDeleteOwnListing}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {activeTab === 'kaynaklar' && (
+          <section className="panel-section">
+            <h2>Desteklenen Türkiye Emlak Portalları</h2>
+            <p className="panel-subtitle">
+              Emlak Radarı yalnızca satılık ve kiralık <strong>daire / ev</strong> kategorilerini
+              listeler; dükkan, depo, işyeri ve arsa gibi ticari ilanlar otomatik olarak dışarıda
+              bırakılır.
+            </p>
+            <div className="saved-search-list" style={{ marginBottom: 18 }}>
+              {portalLinks.map((pl) => (
+                <a
+                  key={pl.id}
+                  href={pl.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="saved-search-card"
+                >
+                  <div className="saved-search-info">
+                    <strong>{pl.label}</strong>
+                    <span>{pl.domain} · Canlı konut aramasını aç</span>
+                  </div>
+                  <ExternalLink size={16} />
+                </a>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="submit-primary-btn"
+              style={{ width: '100%' }}
+              onClick={() => setShowAddModal(true)}
+            >
+              + Yeni İlan Linki veya JSON Akışı Ekle
+            </button>
+          </section>
+        )}
+      </main>
+
+      <nav className="mobile-bottom-nav" aria-label="Ana Mobil Menü">
+        <button
+          id="nav-kesfet"
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'kesfet' ? 'active' : ''}`}
+          onClick={() => setActiveTab('kesfet')}
+        >
+          <Compass size={20} />
+          <span>Keşfet</span>
+        </button>
+        <button
+          id="nav-harita"
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'harita' ? 'active' : ''}`}
+          onClick={() => setActiveTab('harita')}
+        >
+          <MapIcon size={20} />
+          <span>Harita</span>
+        </button>
+        <button
+          id="nav-favoriler"
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'favoriler' ? 'active' : ''}`}
+          onClick={() => setActiveTab('favoriler')}
+        >
+          <Heart size={20} />
+          <span>Favoriler</span>
+          {favorites.length > 0 && <span className="nav-badge">{favorites.length}</span>}
+        </button>
+        <button
+          id="nav-kaynaklar"
+          type="button"
+          className={`mobile-nav-btn ${activeTab === 'kaynaklar' ? 'active' : ''}`}
+          onClick={() => setActiveTab('kaynaklar')}
+        >
+          <Radar size={20} />
+          <span>Portallar</span>
+        </button>
+      </nav>
+
+      {showAddModal && (
+        <AddListingModal
+          cities={TURKEY_CITIES}
+          onClose={() => setShowAddModal(false)}
+          onSubmitSingle={handleCreateListing}
+          onSubmitBatch={handleBatchConnectorImport}
+        />
+      )}
+
+      {toast && (
+        <div className="toast-pill" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+export default App;

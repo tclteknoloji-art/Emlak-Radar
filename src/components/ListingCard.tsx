@@ -1,0 +1,157 @@
+import React from 'react';
+import { Calendar, ExternalLink, Heart, MapPin, Maximize2, Home, Trash2 } from 'lucide-react';
+import type { Listing } from '../types';
+import {
+  formatPriceTRY,
+  formatRelativeDateTr,
+  PORTAL_META,
+  PROPERTY_TYPE_LABEL,
+} from '../utils/portals';
+
+interface ListingCardProps {
+  listing: Listing;
+  isFavorite: boolean;
+  isSelected: boolean;
+  canDelete: boolean;
+  onToggleFavorite: (listing: Listing) => void;
+  onFocusOnMap: (listing: Listing) => void;
+  onDelete?: (listing: Listing) => void;
+}
+
+export const ListingCard: React.FC<ListingCardProps> = ({
+  listing,
+  isFavorite,
+  isSelected,
+  canDelete,
+  onToggleFavorite,
+  onFocusOnMap,
+  onDelete,
+}) => {
+  const portal = PORTAL_META[listing.portal];
+  const pricePerSqm =
+    listing.transactionType === 'satilik' && listing.areaSqm > 0
+      ? Math.round(listing.price / listing.areaSqm)
+      : null;
+
+  return (
+    <article className={`listing-card ${isSelected ? 'selected' : ''}`}>
+      <div className="listing-media-wrap">
+        <a
+          href={listing.sourceUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="listing-media-link"
+          aria-label={`${listing.title} ilanını ${listing.portalLabel} sitesinde aç`}
+        >
+          <img
+            src={listing.imageUrl || '/images/istanbul-daire.jpg'}
+            alt={listing.title}
+            className="listing-photo"
+            loading="lazy"
+          />
+        </a>
+        <div className="listing-top-badges">
+          <span
+            className="portal-chip"
+            style={{ background: portal.badgeBg, color: portal.badgeText }}
+          >
+            <span className="portal-dot" style={{ background: portal.accent }} />
+            {listing.portalLabel}
+          </span>
+          <span className={`tx-chip ${listing.transactionType}`}>
+            {listing.transactionType === 'satilik' ? 'Satılık' : 'Kiralık'}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          className={`card-fav-btn ${isFavorite ? 'saved' : ''}`}
+          onClick={() => onToggleFavorite(listing)}
+          aria-label={isFavorite ? 'Favorilerden çıkar' : 'Favorilere kaydet'}
+        >
+          <Heart size={18} fill={isFavorite ? 'currentColor' : 'none'} />
+        </button>
+
+        {typeof listing.distanceKm === 'number' && (
+          <span className="distance-pill">{listing.distanceKm.toFixed(1)} km yakın</span>
+        )}
+      </div>
+
+      <div className="listing-body">
+        <div className="listing-price-row">
+          <strong className="listing-price">
+            {formatPriceTRY(listing.price, listing.transactionType)}
+          </strong>
+          {pricePerSqm !== null && (
+            <span className="price-sqm">
+              {new Intl.NumberFormat('tr-TR').format(pricePerSqm)} ₺/m²
+            </span>
+          )}
+        </div>
+
+        <a
+          href={listing.sourceUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="listing-title-link"
+        >
+          <h3>{listing.title}</h3>
+        </a>
+
+        <p className="listing-address">
+          <MapPin size={14} />
+          <span>{listing.addressText}</span>
+        </p>
+
+        <div className="listing-specs">
+          <span>
+            <Home size={13} />
+            {listing.rooms}
+          </span>
+          <span>
+            <Maximize2 size={13} />
+            {listing.areaSqm} m²
+          </span>
+          <span>{PROPERTY_TYPE_LABEL[listing.propertyType]}</span>
+          {listing.floor && <span>{listing.floor}</span>}
+        </div>
+
+        <div className="listing-footer">
+          <span className="listing-date">
+            <Calendar size={13} />
+            {formatRelativeDateTr(listing.publishedAt)}
+          </span>
+
+          <div className="listing-actions">
+            {canDelete && onDelete && (
+              <button
+                type="button"
+                className="ghost-action-btn danger"
+                onClick={() => onDelete(listing)}
+                title="Eklediğim ilanı sil"
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="ghost-action-btn"
+              onClick={() => onFocusOnMap(listing)}
+            >
+              Haritada Gör
+            </button>
+            <a
+              href={listing.sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="primary-go-btn"
+            >
+              <span>İlana Git</span>
+              <ExternalLink size={14} />
+            </a>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+};

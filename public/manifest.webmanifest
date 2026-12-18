@@ -1,0 +1,27 @@
+{
+  "name": "Emlak Radarı — Türkiye Konut İlan Toplayıcı",
+  "short_name": "Emlak Radarı",
+  "description": "Sahibinden, Hepsiemlak, Emlakjet ve Emlak24 satılık ve kiralık daire/ev ilanlarını tek ekranda ve haritada keşfedin.",
+  "lang": "tr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#0F172A",
+  "background_color": "#F7F8FA",
+  "categories": ["lifestyle", "shopping", "navigation"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
