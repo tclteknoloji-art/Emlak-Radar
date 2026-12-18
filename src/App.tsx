@@ -18,15 +18,18 @@ import {
   Download,
   ExternalLink,
   Heart,
+  KeyRound,
   LogIn,
   LogOut,
   Map as MapIcon,
   MapPin,
   Plus,
   Radar,
+  RefreshCw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import turkeyCitiesRaw from './data/turkeyCities.json';
@@ -63,9 +66,12 @@ import { RadarMap } from './components/RadarMap';
 import { AddListingModal } from './components/AddListingModal';
 import { InstallAppSection } from './components/InstallAppSection';
 import { LocationPickerModal } from './components/LocationPickerModal';
+import { LiveSourceModal, type LiveSearchProvider } from './components/LiveSourceModal';
 
 const TURKEY_CITIES = turkeyCitiesRaw as CityItem[];
 const DEFAULT_CENTER = { lat: 40.9854, lng: 29.0279 }; // Kadıköy, İstanbul
+const STORAGE_KEY_PROVIDER = 'emlak_radar_live_provider';
+const STORAGE_KEY_API = 'emlak_radar_live_api_key';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -78,8 +84,32 @@ export function App() {
     null
   );
 
-  // Domain Data from Firestore
+  // Domain Data from Firestore + Live Meta-Search Results
   const [listings, setListings] = useState<Listing[]>([]);
+  const [liveListings, setLiveListings] = useState<Listing[]>([]);
+  const [scanningLive, setScanningLive] = useState(false);
+  const [liveMetaInfo, setLiveMetaInfo] = useState<{
+    cached: boolean;
+    provider: string;
+    count: number;
+  } | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveProvider, setLiveProvider] = useState<LiveSearchProvider>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_PROVIDER) === 'tavily' ? 'tavily' : 'serper';
+    } catch {
+      return 'serper';
+    }
+  });
+  const [liveApiKey, setLiveApiKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY_API) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showLiveSourceModal, setShowLiveSourceModal] = useState(false);
+
   const [loadingListings, setLoadingListings] = useState(true);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<FavoriteDoc[]>([]);
@@ -325,19 +355,32 @@ export function App() {
     detectedLocation,
   ]);
 
+  const allListings = useMemo(() => {
+    const byUrl = new Map<string, Listing>();
+    for (const item of listings) {
+      byUrl.set(item.sourceUrl, item);
+    }
+    for (const item of liveListings) {
+      if (!byUrl.has(item.sourceUrl)) {
+        byUrl.set(item.sourceUrl, item);
+      }
+    }
+    return Array.from(byUrl.values());
+  }, [listings, liveListings]);
+
   const filteredListings = useMemo(() => {
     const q = searchText.trim().toLocaleLowerCase('tr-TR');
 
-    const enriched = listings
+    const enriched = allListings
       .filter((item) => item.transactionType === transactionType)
-      .filter((item) => (citySlug === 'all' ? true : item.citySlug === citySlug))
-      .filter((item) => (districtSlug === 'all' ? true : item.districtSlug === districtSlug))
+      .filter((item) => (item.isLiveMeta ? true : citySlug === 'all' ? true : item.citySlug === citySlug))
+      .filter((item) => (item.isLiveMeta ? true : districtSlug === 'all' ? true : item.districtSlug === districtSlug))
       .filter((item) => (propertyType === 'all' ? true : item.propertyType === propertyType))
       .filter((item) => (roomFilter === 'all' ? true : item.rooms === roomFilter))
       .filter((item) => (portalFilter === 'all' ? true : item.portal === portalFilter))
       .filter((item) => {
         if (!q) return true;
-        const hay = `${item.title} ${item.addressText} ${item.rooms} ${item.portalLabel}`.toLocaleLowerCase('tr-TR');
+        const hay = `${item.title} ${item.addressText} ${item.rooms} ${item.portalLabel} ${item.snippet || ''}`.toLocaleLowerCase('tr-TR');
         return hay.includes(q);
       })
       .map((item) => ({
@@ -347,16 +390,23 @@ export function App() {
           : undefined,
       }))
       .filter((item) => {
+        if (item.isLiveMeta) return true;
         if (!userLocation || radiusKm === null) return true;
         return typeof item.distanceKm === 'number' && item.distanceKm <= radiusKm;
       });
 
     enriched.sort((a, b) => {
       switch (sortBy) {
-        case 'price_asc':
-          return a.price - b.price;
-        case 'price_desc':
-          return b.price - a.price;
+        case 'price_asc': {
+          const pa = a.price ?? Number.MAX_SAFE_INTEGER;
+          const pb = b.price ?? Number.MAX_SAFE_INTEGER;
+          return pa - pb;
+        }
+        case 'price_desc': {
+          const pa = a.price ?? -1;
+          const pb = b.price ?? -1;
+          return pb - pa;
+        }
         case 'date_asc':
           return Date.parse(a.publishedAt) - Date.parse(b.publishedAt);
         case 'distance_asc':
@@ -369,7 +419,7 @@ export function App() {
 
     return enriched;
   }, [
-    listings,
+    allListings,
     transactionType,
     citySlug,
     districtSlug,
@@ -441,15 +491,20 @@ export function App() {
         showToast('Favorilerden çıkarıldı.');
       } else {
         const favId = `${activeUser.uid}_${listing.id}`;
+        const safePortal = ['sahibinden', 'hepsiemlak', 'emlakjet', 'emlak24'].includes(
+          listing.portal
+        )
+          ? listing.portal
+          : 'emlak24';
         await setDoc(doc(db, 'favorites', favId), {
           ownerId: activeUser.uid,
           listingId: listing.id,
           title: listing.title.slice(0, 180),
-          price: listing.price,
-          portal: listing.portal,
+          price: typeof listing.price === 'number' && listing.price > 0 ? listing.price : 1,
+          portal: safePortal,
           transactionType: listing.transactionType,
-          city: listing.city,
-          district: listing.district,
+          city: listing.city || 'Türkiye',
+          district: listing.district || 'Merkez',
           sourceUrl: listing.sourceUrl,
           createdAt: new Date().toISOString(),
         });
@@ -666,6 +721,125 @@ export function App() {
     } catch {
       showToast('İlan silinemedi.');
     }
+  }
+
+  async function runLiveMetaSearch(opts?: {
+    overrideProvider?: LiveSearchProvider;
+    overrideKey?: string;
+    forceRefresh?: boolean;
+  }) {
+    const useProvider = opts?.overrideProvider || liveProvider;
+    const useKey = opts?.overrideKey !== undefined ? opts.overrideKey : liveApiKey;
+
+    const targetCity =
+      selectedCity?.name ||
+      (userLocation && detectedLocation ? detectedLocation.city.name : 'İstanbul');
+    const targetDistrict =
+      selectedDistrict?.name ||
+      (userLocation && detectedLocation ? detectedLocation.town.name : '');
+    const anchorLat =
+      selectedDistrict?.latitude ??
+      selectedCity?.latitude ??
+      userLocation?.lat ??
+      DEFAULT_CENTER.lat;
+    const anchorLng =
+      selectedDistrict?.longitude ??
+      selectedCity?.longitude ??
+      userLocation?.lng ??
+      DEFAULT_CENTER.lng;
+
+    setScanningLive(true);
+    setLiveError(null);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (useKey) headers['X-Search-Api-Key'] = useKey;
+
+      const resp = await fetch('/api/live-search', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          transactionType,
+          city: targetCity,
+          district: targetDistrict,
+          propertyType,
+          rooms: roomFilter,
+          lat: anchorLat,
+          lng: anchorLng,
+          provider: useProvider,
+          forceRefresh: Boolean(opts?.forceRefresh),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+
+      if (data?.needsKey) {
+        setShowLiveSourceModal(true);
+        setLiveError(null);
+        return;
+      }
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Canlı tarama tamamlanamadı.');
+      }
+
+      const found = Array.isArray(data.listings) ? (data.listings as Listing[]) : [];
+      setLiveListings(found);
+      setLiveMetaInfo({
+        cached: Boolean(data.cached),
+        provider: data.provider || useProvider,
+        count: found.length,
+      });
+      showToast(
+        found.length > 0
+          ? `${found.length} gerçek konut ilanı bulundu${data.cached ? ' (önbellekten, 0 kredi)' : ''}!`
+          : 'Bu kriterde sonuç bulunamadı; farklı ilçe veya oda deneyin.'
+      );
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'Canlı arama başarısız oldu.');
+    } finally {
+      setScanningLive(false);
+    }
+  }
+
+  function handleSaveLiveKey(provider: LiveSearchProvider, key: string) {
+    setLiveProvider(provider);
+    setLiveApiKey(key);
+    try {
+      localStorage.setItem(STORAGE_KEY_PROVIDER, provider);
+      localStorage.setItem(STORAGE_KEY_API, key);
+    } catch {
+      // ignore storage restrictions
+    }
+    showToast(`${provider === 'serper' ? 'Serper.dev' : 'Tavily'} bağlandı! Tarama başlıyor...`);
+    runLiveMetaSearch({ overrideProvider: provider, overrideKey: key });
+  }
+
+  function handleClearLiveKey() {
+    setLiveApiKey('');
+    setLiveListings([]);
+    setLiveMetaInfo(null);
+    try {
+      localStorage.removeItem(STORAGE_KEY_API);
+    } catch {
+      // ignore
+    }
+    showToast('Canlı arama anahtarı kaldırıldı.');
+  }
+
+  async function handleImportXmlFeed(feedUrl: string) {
+    const activeUser = await ensureSignedIn();
+    if (!activeUser) throw new Error('XML beslemesi aktarmak için Google ile giriş yapmalısınız.');
+    const token = await activeUser.getIdToken();
+    const resp = await fetch('/api/feeds/import', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ feedUrl }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data?.error || 'XML aktarımı başarısız oldu.');
+    showToast(`${data.imported} konut ilanı XML’den aktarıldı!`);
+    return { imported: data.imported || 0, rejected: data.rejected || 0 };
   }
 
   async function handleInstallPwa(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
@@ -1005,17 +1179,57 @@ export function App() {
             </div>
           </section>
 
-          <section className="live-portals-hub" aria-label="4 Portalda Canlı Konut Arama Merkezi">
-            <div className="portal-hub-header">
-              <div>
-                <h2 className="portal-hub-title">4 Portalda Canlı İlanları Tek Dokunuşla Aç</h2>
-                <p className="portal-hub-subtitle">
+          <section className="live-portals-hub" aria-label="Tüm Sitelerde Canlı Konut Taraması">
+            <div className="live-scan-hero-bar">
+              <div className="live-scan-copy">
+                <h2>
+                  <Sparkles size={17} className="inline-icon" /> Tüm Sitelerdeki Gerçek İlanları Tek
+                  Ekranda Çek
+                </h2>
+                <p>
                   <strong>{activeLocationLabel}</strong> ·{' '}
                   {transactionType === 'satilik' ? 'Satılık' : 'Kiralık'} ·{' '}
                   {propertyType === 'all' ? 'Daire & Ev' : propertyType}
-                  {roomFilter !== 'all' ? ` · ${roomFilter}` : ''}
+                  {roomFilter !== 'all' ? ` · ${roomFilter}` : ''} — Sahibinden, Hepsiemlak,
+                  Emlakjet, RE/MAX, Turyap ve Emlak24
                 </p>
               </div>
+              <div className="live-scan-actions">
+                <button
+                  id="btn-live-scan-all"
+                  type="button"
+                  className="live-scan-primary-btn"
+                  disabled={scanningLive}
+                  onClick={() => runLiveMetaSearch()}
+                >
+                  <RefreshCw size={16} className={scanningLive ? 'spin-icon' : ''} />
+                  <span>
+                    {scanningLive
+                      ? 'Tüm Siteler Taranıyor...'
+                      : liveMetaInfo
+                      ? 'Yeniden Tara'
+                      : 'Tüm Sitelerde Canlı Tara'}
+                  </span>
+                </button>
+                <button
+                  id="btn-configure-live-source"
+                  type="button"
+                  className="live-scan-config-btn"
+                  onClick={() => setShowLiveSourceModal(true)}
+                >
+                  <KeyRound size={15} />
+                  <span>{liveApiKey ? 'Kaynak Ayarı' : 'Ücretsiz API / XML Bağla'}</span>
+                </button>
+              </div>
+            </div>
+
+            {liveError && (
+              <div className="form-banner error" role="alert" style={{ marginTop: 10 }}>
+                <span>{liveError}</span>
+              </div>
+            )}
+
+            <div className="portal-hub-header" style={{ marginTop: 12 }}>
               <div className="room-filter-pills" role="group" aria-label="Oda sayısı">
                 {ROOM_OPTIONS.map((opt) => (
                   <button
@@ -1028,6 +1242,12 @@ export function App() {
                   </button>
                 ))}
               </div>
+              {liveMetaInfo && (
+                <span className="live-cache-badge">
+                  {liveMetaInfo.count} canlı ilan · {liveMetaInfo.provider.toUpperCase()}
+                  {liveMetaInfo.cached ? ' · Önbellek (0 kredi)' : ''}
+                </span>
+              )}
             </div>
 
             <div className="portal-hub-grid">
@@ -1043,11 +1263,6 @@ export function App() {
                     </span>
                     <span className="portal-hub-domain">{pl.domain}</span>
                   </div>
-                  <p className="portal-hub-desc">
-                    {activeLocationLabel} için güncel{' '}
-                    <strong>{transactionType === 'satilik' ? 'satılık' : 'kiralık'}</strong> konut
-                    ilanlarını seçtiğin sıralamayla aç.
-                  </p>
                   <div className="portal-hub-actions">
                     <a
                       href={pl.url}
@@ -1056,7 +1271,7 @@ export function App() {
                       className="portal-hub-primary-btn"
                       style={{ background: pl.accent }}
                     >
-                      <span>Canlı İlanları Aç</span>
+                      <span>Sitede Aç</span>
                       <ExternalLink size={14} />
                     </a>
                     {pl.mapUrl && (
@@ -1090,7 +1305,8 @@ export function App() {
           <>
             <div className="results-summary-bar">
               <div className="results-count">
-                <strong>Kıyaslama Listem ({filteredListings.length})</strong> · Gerçek ilanlar
+                <strong>{filteredListings.length}</strong> gerçek konut ilanı ·{' '}
+                {activeLocationLabel}
               </div>
               <span className="residential-only-tag">
                 <ShieldCheck size={14} />
@@ -1100,50 +1316,46 @@ export function App() {
 
             <div className="explore-layout split-desktop">
               <div>
-                {loadingListings ? (
+                {loadingListings || scanningLive ? (
                   <div className="empty-state">
                     <Radar size={28} />
-                    <h3>Kıyaslama listeniz yükleniyor...</h3>
+                    <h3>
+                      {scanningLive
+                        ? 'Tüm emlak siteleri taranıyor...'
+                        : 'İlanlar hazırlanıyor...'}
+                    </h3>
+                    <p>
+                      Sahibinden, Hepsiemlak, Emlakjet, RE/MAX, Turyap ve Emlak24 taranıyor...
+                    </p>
                   </div>
                 ) : filteredListings.length === 0 ? (
                   <div className="empty-state">
-                    <SlidersHorizontal size={26} />
-                    <h3>
-                      {listings.length === 0
-                        ? 'Henüz kıyaslama listenizde gerçek ilan yok'
-                        : `${activeLocationLabel} filtresine uyan kayıtlı ilanınız yok`}
-                    </h3>
+                    <Sparkles size={26} />
+                    <h3>Tek tıkla tüm sitelerdeki gerçek ilanları buraya çekin</h3>
                     <p>
-                      Yukarıdaki <strong>Sahibinden, Hepsiemlak, Emlakjet veya Emlak24</strong>{' '}
-                      kartlarından canlı ilanları gezip beğendiğiniz evlerin linkini buraya
-                      ekleyerek fiyat, m² ve harita konumuna göre tek ekranda kıyaslayabilirsiniz.
+                      Üstteki <strong>“Tüm Sitelerde Canlı Tara”</strong> butonuna basıp kredi
+                      kartsız ücretsiz <strong>Serper.dev (2.500 arama)</strong> veya{' '}
+                      <strong>Tavily (aylık 1.000 arama)</strong> anahtarınızı 30 saniyede bağlayın;
+                      seçtiğiniz ilçedeki (ör. <strong>{activeLocationLabel}</strong>) tüm
+                      portalların gerçek ilanları tek ekranda ve haritada listelensin.
                     </p>
                     <div className="live-portals-links" style={{ justifyContent: 'center' }}>
                       <button
                         type="button"
                         className="submit-primary-btn"
                         style={{ padding: '0 18px' }}
-                        onClick={() => setShowAddModal(true)}
+                        onClick={() => runLiveMetaSearch()}
                       >
-                        + Bulduğum Gerçek İlanı Ekle
+                        Tüm Sitelerde Canlı Tara
                       </button>
-                      {listings.length > 0 && (
-                        <button
-                          type="button"
-                          className="ghost-action-btn"
-                          onClick={() => {
-                            setCitySlug('all');
-                            setDistrictSlug('all');
-                            setPropertyType('all');
-                            setRoomFilter('all');
-                            setPortalFilter('all');
-                            setSearchText('');
-                            clearRadarLocation();
-                          }}
-                        >
-                          Tüm Ekli İlanları Göster ({listings.length})
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="ghost-action-btn"
+                        style={{ height: 44 }}
+                        onClick={() => setShowLiveSourceModal(true)}
+                      >
+                        Ücretsiz API / XML Ayarla
+                      </button>
                     </div>
                   </div>
                 ) : (
@@ -1400,6 +1612,17 @@ export function App() {
             clearRadarLocation();
           }}
           onClose={() => setLocationPickerMode(null)}
+        />
+      )}
+
+      {showLiveSourceModal && (
+        <LiveSourceModal
+          currentProvider={liveProvider}
+          hasSavedKey={Boolean(liveApiKey)}
+          onSaveKey={handleSaveLiveKey}
+          onClearKey={handleClearLiveKey}
+          onImportXmlFeed={handleImportXmlFeed}
+          onClose={() => setShowLiveSourceModal(false)}
         />
       )}
 

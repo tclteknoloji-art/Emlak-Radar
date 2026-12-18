@@ -36,6 +36,30 @@ export const PORTAL_META: Record<
     badgeBg: '#DBEAFE',
     badgeText: '#1E40AF',
   },
+  remax: {
+    id: 'remax',
+    label: 'RE/MAX',
+    domain: 'remax.com.tr',
+    accent: '#1D4ED8',
+    badgeBg: '#EFF6FF',
+    badgeText: '#1E3A8A',
+  },
+  turyap: {
+    id: 'turyap',
+    label: 'Turyap',
+    domain: 'turyap.com.tr',
+    accent: '#B45309',
+    badgeBg: '#FEF3C7',
+    badgeText: '#78350F',
+  },
+  coldwell: {
+    id: 'coldwell',
+    label: 'Coldwell Banker',
+    domain: 'cb.com.tr',
+    accent: '#0369A1',
+    badgeBg: '#E0F2FE',
+    badgeText: '#0C4A6E',
+  },
 };
 
 export const PROPERTY_TYPE_OPTIONS: { value: 'all' | PropertyType; label: string }[] = [
@@ -212,14 +236,20 @@ export function buildPortalLinks(params: {
   ];
 }
 
-export function formatPriceTRY(price: number, transactionType: TransactionType): string {
+export function formatPriceTRY(price: number | null, transactionType: TransactionType): string {
+  if (price === null || !Number.isFinite(price) || price <= 0) {
+    return 'Fiyat sitede';
+  }
   const formatted = new Intl.NumberFormat('tr-TR', {
     maximumFractionDigits: 0,
   }).format(price);
   return transactionType === 'kiralik' ? `${formatted} ₺/ay` : `${formatted} ₺`;
 }
 
-export function formatShortPricePin(price: number): string {
+export function formatShortPricePin(price: number | null): string {
+  if (price === null || !Number.isFinite(price) || price <= 0) {
+    return 'İlan';
+  }
   if (price >= 1_000_000) {
     const m = price / 1_000_000;
     return `${m >= 10 ? m.toFixed(1) : m.toFixed(2).replace(/\.00$/, '')}M ₺`;

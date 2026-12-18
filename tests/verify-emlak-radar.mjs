@@ -7,6 +7,13 @@ import {
   normalizeExternalItem,
   slugifyTr,
 } from '../adapters/portals.js';
+import {
+  detectMetaPortal,
+  parseAreaSqm,
+  parseRooms,
+  parseTurkishPriceTRY,
+  parseXmlRealEstateFeed,
+} from '../adapters/metaParser.js';
 
 console.log('Running Emlak Radarı Live Portal Hub QA suite...');
 
@@ -87,4 +94,34 @@ assert.ok(fs.existsSync('public/icons/icon-192.png'));
 assert.ok(fs.existsSync('public/icons/icon-512.png'));
 assert.ok(fs.existsSync('public/sw.js'));
 
-console.log(`ALL QA CHECKS PASSED! (Live 4-portal hub + map links, ${cities.length} Turkish provinces, residential-only guard, PWA verified.)`);
+// 6. Meta-search & XML parser assertions
+assert.equal(parseTurkishPriceTRY('İstanbul Avcılar 5.250.000 TL 3+1 Satılık Daire', 'satilik'), 5250000);
+assert.equal(parseTurkishPriceTRY('Kiralık 2+1 28.500 ₺', 'kiralik'), 28500);
+assert.equal(parseRooms('Avcılar Merkez 3+1 125 m2'), '3+1');
+assert.equal(parseAreaSqm('Avcılar Merkez 3+1 125 m²'), 125);
+assert.equal(detectMetaPortal('https://www.remax.com.tr/portfoy/123')?.id, 'remax');
+assert.equal(detectMetaPortal('https://www.turyap.com.tr/ilan/123')?.id, 'turyap');
+
+const sampleXml = `<listings>
+  <item>
+    <title>Avcılar Denizköşkler 3+1 Satılık Daire</title>
+    <url>https://www.hepsiemlak.com/avcilar-satilik/daire/12345</url>
+    <price>5150000</price>
+    <city>İstanbul</city>
+    <district>Avcılar</district>
+    <rooms>3+1</rooms>
+    <area>120</area>
+  </item>
+  <item>
+    <title>Cadde Üzeri Satılık Dükkan 80 m2</title>
+    <url>https://www.hepsiemlak.com/avcilar-satilik/isyeri/999</url>
+    <price>8000000</price>
+    <property_type>dükkan</property_type>
+  </item>
+</listings>`;
+const xmlResult = parseXmlRealEstateFeed(sampleXml, 'test-user');
+assert.equal(xmlResult.accepted.length, 1);
+assert.equal(xmlResult.rejected, 1);
+assert.equal(xmlResult.accepted[0].price, 5150000);
+
+console.log(`ALL QA CHECKS PASSED! (Live 7-portal meta-search, XML feed parser, ${cities.length} Turkish provinces, residential-only guard, PWA verified.)`);

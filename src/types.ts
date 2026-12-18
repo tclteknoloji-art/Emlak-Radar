@@ -1,4 +1,11 @@
-export type PortalId = 'sahibinden' | 'hepsiemlak' | 'emlakjet' | 'emlak24';
+export type PortalId =
+  | 'sahibinden'
+  | 'hepsiemlak'
+  | 'emlakjet'
+  | 'emlak24'
+  | 'remax'
+  | 'turyap'
+  | 'coldwell';
 export type TransactionType = 'satilik' | 'kiralik';
 export type PropertyType = 'daire' | 'rezidans' | 'mustakil-ev' | 'villa' | 'dubleks';
 export type SortOption = 'date_desc' | 'date_asc' | 'price_asc' | 'price_desc' | 'distance_asc';
@@ -11,7 +18,7 @@ export interface Listing {
   portalLabel: string;
   transactionType: TransactionType;
   propertyType: PropertyType;
-  price: number;
+  price: number | null;
   currency: 'TRY';
   city: string;
   citySlug: string;
@@ -28,6 +35,8 @@ export interface Listing {
   imageUrl?: string;
   sourceUrl: string;
   publishedAt: string;
+  snippet?: string;
+  isLiveMeta?: boolean;
   isSeed?: boolean;
   ownerId?: string;
   distanceKm?: number;

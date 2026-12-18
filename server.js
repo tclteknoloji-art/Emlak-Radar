@@ -9,7 +9,13 @@ import {
   buildPortalSearchUrls,
   normalizeExternalItem,
   PORTALS,
+  slugifyTr,
 } from './adapters/portals.js';
+import {
+  parseXmlRealEstateFeed,
+  searchViaSerper,
+  searchViaTavily,
+} from './adapters/metaParser.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 try {
@@ -217,6 +223,172 @@ app.post('/api/connectors/sync', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('Connector sync error:', err);
     return res.status(500).json({ error: 'Harici kaynak aktarımı başarısız oldu.' });
+  }
+});
+
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+function isSafePublicHttpsUrl(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host === '[::1]'
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/live-search', async (req, res) => {
+  const transactionType = req.body?.transactionType === 'kiralik' ? 'kiralik' : 'satilik';
+  const city = String(req.body?.city || '').trim().slice(0, 60);
+  const district = String(req.body?.district || '').trim().slice(0, 60);
+  const propertyType = String(req.body?.propertyType || 'all').trim().slice(0, 30);
+  const rooms = String(req.body?.rooms || 'all').trim().slice(0, 16);
+  const lat = Number(req.body?.lat);
+  const lng = Number(req.body?.lng);
+  const forceRefresh = Boolean(req.body?.forceRefresh);
+
+  const requestedProvider = req.body?.provider === 'tavily' ? 'tavily' : 'serper';
+  const headerKey = String(req.headers['x-search-api-key'] || '').trim();
+  const envSerper = process.env.SERPER_API_KEY || '';
+  const envTavily = process.env.TAVILY_API_KEY || '';
+
+  const provider =
+    headerKey
+      ? requestedProvider
+      : envSerper
+      ? 'serper'
+      : envTavily
+      ? 'tavily'
+      : requestedProvider;
+  const apiKey = headerKey || (provider === 'serper' ? envSerper : envTavily);
+
+  const cacheKey = slugifyTr(
+    `${city || 'turkiye'}_${district || 'all'}_${transactionType}_${propertyType}_${rooms}`
+  ).slice(0, 120);
+
+  // 1. Check 6-hour Firestore search cache first (0 API credits spent!)
+  if (!forceRefresh) {
+    try {
+      const cacheSnap = await adminDb.collection('searchCache').doc(cacheKey).get();
+      if (cacheSnap.exists) {
+        const cached = cacheSnap.data();
+        const ageMs = Date.now() - Number(cached?.updatedAtMs || 0);
+        if (ageMs < CACHE_TTL_MS && Array.isArray(cached?.listings) && cached.listings.length > 0) {
+          return res.json({
+            listings: cached.listings,
+            cached: true,
+            provider: cached.provider || provider,
+            updatedAt: cached.updatedAt,
+          });
+        }
+      }
+    } catch {
+      // Proceed to live query if cache read fails
+    }
+  }
+
+  if (!apiKey) {
+    return res.status(400).json({
+      needsKey: true,
+      error:
+        'Canlı çoklu-site taraması için ücretsiz bir Serper.dev (2.500 ücretsiz Google araması) veya Tavily (aylık 1.000 ücretsiz arama) API anahtarı girin.',
+    });
+  }
+
+  const ctx = {
+    transactionType,
+    city: city || 'İstanbul',
+    district,
+    propertyType,
+    rooms,
+    lat: Number.isFinite(lat) ? lat : 41.0082,
+    lng: Number.isFinite(lng) ? lng : 28.9784,
+  };
+
+  try {
+    const listings =
+      provider === 'tavily'
+        ? await searchViaTavily(apiKey, ctx)
+        : await searchViaSerper(apiKey, ctx);
+
+    const updatedAt = new Date().toISOString();
+    if (listings.length > 0) {
+      await adminDb
+        .collection('searchCache')
+        .doc(cacheKey)
+        .set({
+          listings,
+          provider,
+          updatedAt,
+          updatedAtMs: Date.now(),
+        })
+        .catch(() => {});
+    }
+
+    return res.json({
+      listings,
+      cached: false,
+      provider,
+      updatedAt,
+    });
+  } catch (err) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'Canlı arama sağlayıcısına ulaşılamadı.',
+    });
+  }
+});
+
+app.post('/api/feeds/import', requireAuth, async (req, res) => {
+  const feedUrl = String(req.body?.feedUrl || '').trim();
+  if (!isSafePublicHttpsUrl(feedUrl)) {
+    return res.status(400).json({
+      error: 'Geçerli, herkese açık bir HTTPS XML/RSS emlak besleme adresi girin.',
+    });
+  }
+
+  try {
+    const resp = await fetch(feedUrl, {
+      headers: { Accept: 'application/xml, text/xml, application/rss+xml' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) {
+      return res.status(502).json({ error: `XML beslemesi okunamadı (HTTP ${resp.status}).` });
+    }
+    const xmlText = (await resp.text()).slice(0, 1_500_000);
+    const { accepted, rejected } = parseXmlRealEstateFeed(xmlText, req.user.uid);
+    if (accepted.length === 0) {
+      return res.status(400).json({
+        error: 'Bu XML beslemesinde geçerli konut ilanı bulunamadı (ticari/eksik kayıtlar elendi).',
+        rejected,
+      });
+    }
+
+    const col = adminDb.collection('listings');
+    const batch = adminDb.batch();
+    for (const item of accepted) {
+      batch.set(col.doc(), item);
+    }
+    await batch.commit();
+    return res.status(201).json({ imported: accepted.length, rejected });
+  } catch (err) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'XML beslemesi indirilemedi.',
+    });
   }
 });
 

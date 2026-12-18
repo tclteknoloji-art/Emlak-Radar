@@ -191,7 +191,7 @@ export const RadarMap: React.FC<RadarMapProps> = ({
               )}
 
               {listings.map((item) => {
-                const portal = PORTAL_META[item.portal];
+                const portal = PORTAL_META[item.portal] || PORTAL_META.emlak24;
                 const isSelected = item.id === selectedId;
                 return (
                   <AdvancedMarker
@@ -228,8 +228,8 @@ export const RadarMap: React.FC<RadarMapProps> = ({
                       <span
                         className="portal-chip"
                         style={{
-                          background: PORTAL_META[selectedListing.portal].badgeBg,
-                          color: PORTAL_META[selectedListing.portal].badgeText,
+                          background: (PORTAL_META[selectedListing.portal] || PORTAL_META.emlak24).badgeBg,
+                          color: (PORTAL_META[selectedListing.portal] || PORTAL_META.emlak24).badgeText,
                         }}
                       >
                         {selectedListing.portalLabel}
@@ -251,7 +251,8 @@ export const RadarMap: React.FC<RadarMapProps> = ({
                     </strong>
                     <p className="infowindow-title">{selectedListing.title}</p>
                     <p className="infowindow-meta">
-                      {selectedListing.rooms} · {selectedListing.areaSqm} m² ·{' '}
+                      {selectedListing.rooms}
+                      {selectedListing.areaSqm > 0 ? ` · ${selectedListing.areaSqm} m²` : ''} ·{' '}
                       {PROPERTY_TYPE_LABEL[selectedListing.propertyType]}
                       {typeof selectedListing.distanceKm === 'number'
                         ? ` · ${selectedListing.distanceKm.toFixed(1)} km`

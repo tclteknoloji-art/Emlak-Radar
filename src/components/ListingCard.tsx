@@ -27,9 +27,12 @@ export const ListingCard: React.FC<ListingCardProps> = ({
   onFocusOnMap,
   onDelete,
 }) => {
-  const portal = PORTAL_META[listing.portal];
+  const portal = PORTAL_META[listing.portal] || PORTAL_META.emlak24;
   const pricePerSqm =
-    listing.transactionType === 'satilik' && listing.areaSqm > 0
+    listing.transactionType === 'satilik' &&
+    typeof listing.price === 'number' &&
+    listing.price > 0 &&
+    listing.areaSqm > 0
       ? Math.round(listing.price / listing.areaSqm)
       : null;
 
@@ -103,15 +106,19 @@ export const ListingCard: React.FC<ListingCardProps> = ({
           <span>{listing.addressText}</span>
         </p>
 
+        {listing.snippet && <p className="listing-snippet">{listing.snippet}</p>}
+
         <div className="listing-specs">
           <span>
             <Home size={13} />
             {listing.rooms}
           </span>
-          <span>
-            <Maximize2 size={13} />
-            {listing.areaSqm} m²
-          </span>
+          {listing.areaSqm > 0 && (
+            <span>
+              <Maximize2 size={13} />
+              {listing.areaSqm} m²
+            </span>
+          )}
           <span>{PROPERTY_TYPE_LABEL[listing.propertyType]}</span>
           {listing.floor && <span>{listing.floor}</span>}
         </div>
