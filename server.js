@@ -437,7 +437,7 @@ app.post('/api/admin/clear-cache', requireAdmin, async (_req, res) => {
   }
 });
 
-const LIVE_CACHE_VERSION = 2;
+const LIVE_CACHE_VERSION = 3;
 
 app.post('/api/live-search', async (req, res) => {
   const transactionType = req.body?.transactionType === 'kiralik' ? 'kiralik' : 'satilik';

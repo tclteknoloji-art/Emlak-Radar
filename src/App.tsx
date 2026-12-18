@@ -13,11 +13,14 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Bookmark,
   ChevronDown,
+  Clock,
   Compass,
   Crosshair,
   Download,
   ExternalLink,
   Heart,
+  LayoutGrid,
+  List,
   LogIn,
   LogOut,
   Map as MapIcon,
@@ -29,6 +32,7 @@ import {
   Search,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   TrendingDown,
@@ -65,7 +69,7 @@ import {
   ROOM_OPTIONS,
 } from './utils/portals';
 import { computeMarketStats, getDealInfo } from './utils/marketStats';
-import { ListingCard } from './components/ListingCard';
+import { ListingCard, type ListingViewMode } from './components/ListingCard';
 import { RadarMap } from './components/RadarMap';
 import { AddListingModal } from './components/AddListingModal';
 import { InstallAppSection } from './components/InstallAppSection';
@@ -76,6 +80,16 @@ import { MortgageModal } from './components/MortgageModal';
 
 const TURKEY_CITIES = turkeyCitiesRaw as CityItem[];
 const DEFAULT_CENTER = { lat: 40.9854, lng: 29.0279 }; // Kadıköy, İstanbul
+const STORAGE_VIEW_MODE = 'emlak_radar_view_mode';
+const STORAGE_RECENT_SEARCHES = 'emlak_radar_recent_searches';
+
+interface RecentSearchItem {
+  key: string;
+  citySlug: string;
+  districtSlug: string;
+  transactionType: TransactionType;
+  label: string;
+}
 
 const BUDGET_PRESETS: Record<TransactionType, { label: string; max: number | null }[]> = {
   satilik: [
@@ -138,6 +152,7 @@ export function App() {
   const [transactionType, setTransactionType] = useState<TransactionType>('satilik');
   const [citySlug, setCitySlug] = useState<string>('all');
   const [districtSlug, setDistrictSlug] = useState<string>('all');
+  const [selectedNeighborhood, setSelectedNeighborhood] = useState<string>('all');
   const [propertyType, setPropertyType] = useState<'all' | PropertyType>('all');
   const [roomFilter, setRoomFilter] = useState<string>('all');
   const [portalFilter, setPortalFilter] = useState<'all' | PortalId>('all');
@@ -147,6 +162,23 @@ export function App() {
   const [dealsOnly, setDealsOnly] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<SortOption>('date_desc');
   const [searchText, setSearchText] = useState('');
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [viewMode, setViewMode] = useState<ListingViewMode>(() => {
+    try {
+      return localStorage.getItem(STORAGE_VIEW_MODE) === 'compact' ? 'compact' : 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
+  const [recentSearches, setRecentSearches] = useState<RecentSearchItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_RECENT_SEARCHES);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 5) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Compare & Mortgage Tools
   const [compareList, setCompareList] = useState<Listing[]>([]);
@@ -419,11 +451,36 @@ export function App() {
 
   const marketStats = useMemo(() => computeMarketStats(marketBaseListings), [marketBaseListings]);
 
+  const neighborhoodOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    const activeDistLower = (selectedDistrict?.name || '').toLocaleLowerCase('tr-TR');
+    const activeCityLower = (selectedCity?.name || '').toLocaleLowerCase('tr-TR');
+    for (const item of marketBaseListings) {
+      const raw = String(item.neighborhood || '').trim();
+      if (!raw) continue;
+      const lower = raw.toLocaleLowerCase('tr-TR');
+      // Only include meaningful neighborhood names (skip generic city/district fallbacks)
+      const isGeneric =
+        lower === 'merkez' ||
+        (activeDistLower && lower === activeDistLower) ||
+        (activeCityLower && lower === activeCityLower);
+      if (isGeneric) continue;
+      counts.set(raw, (counts.get(raw) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+  }, [marketBaseListings, selectedDistrict, selectedCity]);
+
   const filteredListings = useMemo(() => {
     const q = searchText.trim().toLocaleLowerCase('tr-TR');
 
     const enriched = marketBaseListings
       .filter((item) => (portalFilter === 'all' ? true : item.portal === portalFilter))
+      .filter((item) =>
+        selectedNeighborhood === 'all' ? true : item.neighborhood === selectedNeighborhood
+      )
       .filter((item) => {
         if (parsedMinPrice !== null) {
           if (typeof item.price !== 'number' || item.price < parsedMinPrice) return false;
@@ -483,6 +540,7 @@ export function App() {
     marketBaseListings,
     marketStats,
     portalFilter,
+    selectedNeighborhood,
     parsedMinPrice,
     parsedMaxPrice,
     minAreaSqm,
@@ -495,13 +553,17 @@ export function App() {
 
   const compareIds = useMemo(() => new Set(compareList.map((c) => c.id)), [compareList]);
 
-  const hasActiveAdvancedFilters =
-    parsedMinPrice !== null ||
-    parsedMaxPrice !== null ||
-    minAreaSqm > 0 ||
-    dealsOnly ||
-    portalFilter !== 'all' ||
-    roomFilter !== 'all';
+  const activeDetailFilterCount =
+    (parsedMinPrice !== null || parsedMaxPrice !== null ? 1 : 0) +
+    (minAreaSqm > 0 ? 1 : 0) +
+    (dealsOnly ? 1 : 0) +
+    (portalFilter !== 'all' ? 1 : 0) +
+    (roomFilter !== 'all' ? 1 : 0) +
+    (propertyType !== 'all' ? 1 : 0) +
+    (selectedNeighborhood !== 'all' ? 1 : 0) +
+    (searchText.trim() ? 1 : 0);
+
+  const hasActiveAdvancedFilters = activeDetailFilterCount > 0;
 
   const portalCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -1036,6 +1098,65 @@ export function App() {
     }
   }
 
+  function handleChangeViewMode(next: ListingViewMode) {
+    setViewMode(next);
+    try {
+      localStorage.setItem(STORAGE_VIEW_MODE, next);
+    } catch {
+      // ignore
+    }
+  }
+
+  function recordRecentSearch(nextCitySlug: string, nextDistrictSlug: string, tx: TransactionType) {
+    if (!nextCitySlug || nextCitySlug === 'all') return;
+    const cityObj = TURKEY_CITIES.find((c) => c.slug === nextCitySlug);
+    if (!cityObj) return;
+    const distObj =
+      nextDistrictSlug && nextDistrictSlug !== 'all'
+        ? cityObj.towns.find((t) => t.slug === nextDistrictSlug)
+        : null;
+    const locLabel = distObj ? `${cityObj.name} · ${distObj.name}` : cityObj.name;
+    const txLabel = tx === 'kiralik' ? 'Kiralık' : 'Satılık';
+    const key = `${nextCitySlug}|${nextDistrictSlug || 'all'}|${tx}`;
+    const entry: RecentSearchItem = {
+      key,
+      citySlug: nextCitySlug,
+      districtSlug: nextDistrictSlug || 'all',
+      transactionType: tx,
+      label: `${locLabel} (${txLabel})`,
+    };
+    setRecentSearches((prev) => {
+      const next = [entry, ...prev.filter((r) => r.key !== key)].slice(0, 5);
+      try {
+        localStorage.setItem(STORAGE_RECENT_SEARCHES, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  function handleApplyRecentSearch(item: RecentSearchItem) {
+    setTransactionType(item.transactionType);
+    setCitySlug(item.citySlug);
+    setDistrictSlug(item.districtSlug);
+    setSelectedNeighborhood('all');
+    clearRadarLocation();
+    setActiveTab('kesfet');
+  }
+
+  function handleRemoveRecentSearch(key: string) {
+    setRecentSearches((prev) => {
+      const next = prev.filter((r) => r.key !== key);
+      try {
+        localStorage.setItem(STORAGE_RECENT_SEARCHES, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
   function handleResetAdvancedFilters() {
     setMinPriceInput('');
     setMaxPriceInput('');
@@ -1043,6 +1164,8 @@ export function App() {
     setDealsOnly(false);
     setPortalFilter('all');
     setRoomFilter('all');
+    setPropertyType('all');
+    setSelectedNeighborhood('all');
     setSearchText('');
   }
 
@@ -1073,10 +1196,7 @@ export function App() {
         buildingAge: '',
         lat: DEFAULT_CENTER.lat,
         lng: DEFAULT_CENTER.lng,
-        imageUrl:
-          fav.transactionType === 'kiralik'
-            ? '/images/modern-kiralik.jpg'
-            : '/images/istanbul-daire.jpg',
+        imageUrl: '',
         sourceUrl: fav.sourceUrl,
         publishedAt: fav.createdAt,
         isLiveMeta: true,
@@ -1200,9 +1320,9 @@ export function App() {
 
       {(activeTab === 'kesfet' || activeTab === 'harita') && (
         <>
-          <section className="filter-dock" aria-label="İlan Filtreleri">
+          <section className="filter-dock compact-dock" aria-label="İlan Filtreleri">
             <div className="filter-dock-inner">
-              <div className="filter-top-row">
+              <div className="compact-primary-bar">
                 <div className="tx-segmented" role="tablist" aria-label="Satılık veya Kiralık">
                   <button
                     id="btn-tx-satilik"
@@ -1215,6 +1335,7 @@ export function App() {
                       setMinPriceInput('');
                       setMaxPriceInput('');
                       setDealsOnly(false);
+                      setSelectedNeighborhood('all');
                     }}
                   >
                     Satılık
@@ -1230,225 +1351,266 @@ export function App() {
                       setMinPriceInput('');
                       setMaxPriceInput('');
                       setDealsOnly(false);
+                      setSelectedNeighborhood('all');
                     }}
                   >
                     Kiralık
                   </button>
                 </div>
 
-                <div className="search-input-wrap">
-                  <Search size={16} color="#64748B" />
-                  <input
-                    id="input-search-query"
-                    type="search"
-                    placeholder="Mahalle, başlık, oda (ör. 3+1, Moda, metro)..."
-                    value={searchText}
-                    onChange={(e) => setSearchText(e.target.value)}
-                  />
-                </div>
+                <button
+                  id="btn-pick-city"
+                  type="button"
+                  className={`compact-loc-btn ${selectedCity ? 'has-value' : ''}`}
+                  onClick={() => setLocationPickerMode('city')}
+                  aria-label="İl seçin"
+                >
+                  <MapPin size={14} />
+                  <span className="picker-trigger-text">
+                    {selectedCity
+                      ? selectedCity.name
+                      : userLocation && detectedLocation
+                      ? `${detectedLocation.city.name} (GPS)`
+                      : 'İl Seçin'}
+                  </span>
+                  <ChevronDown size={14} />
+                </button>
+
+                <button
+                  id="btn-pick-district"
+                  type="button"
+                  className={`compact-loc-btn ${selectedDistrict ? 'has-value' : ''}`}
+                  onClick={() => setLocationPickerMode('district')}
+                  aria-label="İlçe seçin"
+                >
+                  <span className="picker-trigger-text">
+                    {selectedDistrict
+                      ? selectedDistrict.name
+                      : selectedCity
+                      ? 'Tüm İlçeler'
+                      : userLocation && detectedLocation
+                      ? `${detectedLocation.town.name} (GPS)`
+                      : 'İlçe Seçin'}
+                  </span>
+                  <ChevronDown size={14} />
+                </button>
+
+                <button
+                  id="btn-quick-radar"
+                  type="button"
+                  className={`radar-quick-btn ${userLocation ? 'active' : ''}`}
+                  disabled={locating}
+                  onClick={userLocation ? clearRadarLocation : handleLocateUser}
+                >
+                  <Crosshair size={14} />
+                  <span>
+                    {locating
+                      ? 'Konum...'
+                      : userLocation
+                      ? 'Radarı Kapat'
+                      : 'Yakınımdakiler'}
+                  </span>
+                </button>
+
+                <button
+                  id="btn-toggle-more-filters"
+                  type="button"
+                  className={`filters-toggle-btn ${
+                    showMoreFilters || activeDetailFilterCount > 0 ? 'active' : ''
+                  }`}
+                  aria-expanded={showMoreFilters}
+                  onClick={() => setShowMoreFilters((prev) => !prev)}
+                >
+                  <SlidersHorizontal size={14} />
+                  <span>Filtreler</span>
+                  {activeDetailFilterCount > 0 && (
+                    <span className="filters-count-pill">{activeDetailFilterCount}</span>
+                  )}
+                </button>
               </div>
 
-              <div className="filter-controls-row">
-                <div className="select-box">
-                  <span className="field-mini-label">İl (81 İl)</span>
-                  <button
-                    id="btn-pick-city"
-                    type="button"
-                    className={`picker-trigger-btn ${selectedCity ? 'has-value' : ''}`}
-                    onClick={() => setLocationPickerMode('city')}
-                  >
-                    <span className="picker-trigger-text">
-                      {selectedCity
-                        ? selectedCity.name
-                        : userLocation && detectedLocation
-                        ? `${detectedLocation.city.name} (GPS)`
-                        : 'Tüm Türkiye'}
-                    </span>
-                    <ChevronDown size={16} />
-                  </button>
-                </div>
-
-                <div className="select-box">
-                  <span className="field-mini-label">İlçe</span>
-                  <button
-                    id="btn-pick-district"
-                    type="button"
-                    className={`picker-trigger-btn ${selectedDistrict ? 'has-value' : ''}`}
-                    onClick={() => setLocationPickerMode('district')}
-                  >
-                    <span className="picker-trigger-text">
-                      {selectedDistrict
-                        ? selectedDistrict.name
-                        : selectedCity
-                        ? 'Tüm İlçeler'
-                        : userLocation && detectedLocation
-                        ? `${detectedLocation.town.name} (GPS)`
-                        : 'İlçe Seçin'}
-                    </span>
-                    <ChevronDown size={16} />
-                  </button>
-                </div>
-
-                <div className="select-box">
-                  <label htmlFor="select-property-type">Konut Tipi</label>
-                  <select
-                    id="select-property-type"
-                    value={propertyType}
-                    onChange={(e) => setPropertyType(e.target.value as 'all' | PropertyType)}
-                  >
-                    {PROPERTY_TYPE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
+              {recentSearches.length > 0 && (
+                <div className="recent-searches-strip" aria-label="Son Aramalarım">
+                  <span className="recent-label">
+                    <Clock size={12} />
+                    <span>Son:</span>
+                  </span>
+                  <div className="recent-chips-scroll">
+                    {recentSearches.map((item) => (
+                      <div key={item.key} className="recent-chip-item">
+                        <button
+                          type="button"
+                          className="recent-chip-btn"
+                          onClick={() => handleApplyRecentSearch(item)}
+                        >
+                          {item.label}
+                        </button>
+                        <button
+                          type="button"
+                          className="recent-chip-del"
+                          onClick={() => handleRemoveRecentSearch(item.key)}
+                          aria-label={`${item.label} kaydını sil`}
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
                     ))}
-                  </select>
+                  </div>
                 </div>
+              )}
 
-                <div className="select-box">
-                  <label htmlFor="select-sort">Sıralama</label>
-                  <select
-                    id="select-sort"
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as SortOption)}
-                  >
-                    <option value="date_desc">Tarih: Yeniden Eskiye</option>
-                    <option value="date_asc">Tarih: Eskiden Yeniye</option>
-                    <option value="price_asc">Fiyat: Düşükten Yükseğe</option>
-                    <option value="price_desc">Fiyat: Yüksekten Düşüğe</option>
-                    {userLocation && <option value="distance_asc">Konuma En Yakın</option>}
-                  </select>
-                </div>
-              </div>
+              {showMoreFilters && (
+                <div className="collapsible-filters-panel" aria-label="Detaylı Filtreler">
+                  <div className="detail-filters-top">
+                    <div className="search-input-wrap">
+                      <Search size={15} color="#64748B" />
+                      <input
+                        id="input-search-query"
+                        type="search"
+                        placeholder="Mahalle, başlık, site adı (ör. metro, balkonlu)..."
+                        value={searchText}
+                        onChange={(e) => setSearchText(e.target.value)}
+                      />
+                    </div>
 
-              <div className="budget-area-row" aria-label="Bütçe ve Alan Filtreleri">
-                <div className="budget-presets-group">
-                  {BUDGET_PRESETS[transactionType].map((preset) => {
-                    const isActive =
-                      preset.max === null
-                        ? parsedMaxPrice === null && parsedMinPrice === null
-                        : parsedMaxPrice === preset.max && parsedMinPrice === null;
-                    return (
+                    <select
+                      id="select-property-type"
+                      className="mini-area-select"
+                      aria-label="Konut tipi"
+                      value={propertyType}
+                      onChange={(e) => setPropertyType(e.target.value as 'all' | PropertyType)}
+                    >
+                      {PROPERTY_TYPE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      id="btn-save-search"
+                      type="button"
+                      className="save-search-btn"
+                      onClick={handleSaveSearch}
+                    >
+                      <Bookmark size={14} />
+                      <span>Aramayı Kaydet</span>
+                    </button>
+                  </div>
+
+                  <div className="room-filter-pills" role="group" aria-label="Oda sayısı">
+                    {ROOM_OPTIONS.map((opt) => (
                       <button
-                        key={preset.label}
+                        key={opt.value}
                         type="button"
-                        className={`radius-pill ${isActive ? 'active' : ''}`}
-                        onClick={() => {
-                          setMinPriceInput('');
-                          setMaxPriceInput(preset.max ? String(preset.max) : '');
-                        }}
+                        className={`radius-pill ${roomFilter === opt.value ? 'active' : ''}`}
+                        onClick={() => setRoomFilter(opt.value)}
                       >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="budget-inputs-group">
-                  <input
-                    id="input-min-price"
-                    type="text"
-                    inputMode="numeric"
-                    className="mini-num-input"
-                    placeholder="Min ₺"
-                    aria-label="Minimum fiyat (TL)"
-                    value={minPriceInput}
-                    onChange={(e) => setMinPriceInput(e.target.value.replace(/[^\d.]/g, ''))}
-                  />
-                  <span className="range-dash">–</span>
-                  <input
-                    id="input-max-price"
-                    type="text"
-                    inputMode="numeric"
-                    className="mini-num-input"
-                    placeholder="Max ₺"
-                    aria-label="Maksimum fiyat (TL)"
-                    value={maxPriceInput}
-                    onChange={(e) => setMaxPriceInput(e.target.value.replace(/[^\d.]/g, ''))}
-                  />
-                  <select
-                    id="select-min-area"
-                    className="mini-area-select"
-                    aria-label="Minimum metrekare"
-                    value={minAreaSqm}
-                    onChange={(e) => setMinAreaSqm(Number(e.target.value))}
-                  >
-                    {MIN_AREA_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
                         {opt.label}
-                      </option>
+                      </button>
                     ))}
-                  </select>
-                  {hasActiveAdvancedFilters && (
+                  </div>
+
+                  <div className="budget-area-row" aria-label="Bütçe ve Alan Filtreleri">
+                    <div className="budget-presets-group">
+                      {BUDGET_PRESETS[transactionType].map((preset) => {
+                        const isActive =
+                          preset.max === null
+                            ? parsedMaxPrice === null && parsedMinPrice === null
+                            : parsedMaxPrice === preset.max && parsedMinPrice === null;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            className={`radius-pill ${isActive ? 'active' : ''}`}
+                            onClick={() => {
+                              setMinPriceInput('');
+                              setMaxPriceInput(preset.max ? String(preset.max) : '');
+                            }}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="budget-inputs-group">
+                      <input
+                        id="input-min-price"
+                        type="text"
+                        inputMode="numeric"
+                        className="mini-num-input"
+                        placeholder="Min ₺"
+                        aria-label="Minimum fiyat (TL)"
+                        value={minPriceInput}
+                        onChange={(e) => setMinPriceInput(e.target.value.replace(/[^\d.]/g, ''))}
+                      />
+                      <span className="range-dash">–</span>
+                      <input
+                        id="input-max-price"
+                        type="text"
+                        inputMode="numeric"
+                        className="mini-num-input"
+                        placeholder="Max ₺"
+                        aria-label="Maksimum fiyat (TL)"
+                        value={maxPriceInput}
+                        onChange={(e) => setMaxPriceInput(e.target.value.replace(/[^\d.]/g, ''))}
+                      />
+                      <select
+                        id="select-min-area"
+                        className="mini-area-select"
+                        aria-label="Minimum metrekare"
+                        value={minAreaSqm}
+                        onChange={(e) => setMinAreaSqm(Number(e.target.value))}
+                      >
+                        {MIN_AREA_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      {hasActiveAdvancedFilters && (
+                        <button
+                          type="button"
+                          className="filter-reset-pill"
+                          onClick={handleResetAdvancedFilters}
+                        >
+                          <X size={12} />
+                          <span>Temizle</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="portal-filter-pills" role="group" aria-label="Kaynak Portal Filtresi">
                     <button
                       type="button"
-                      className="filter-reset-pill"
-                      onClick={handleResetAdvancedFilters}
+                      className={`portal-pill-btn ${portalFilter === 'all' ? 'active' : ''}`}
+                      onClick={() => setPortalFilter('all')}
                     >
-                      <X size={12} />
-                      <span>Temizle</span>
+                      Tüm Siteler
                     </button>
-                  )}
+                    {(Object.keys(PORTAL_META) as PortalId[]).map((pid) => {
+                      const meta = PORTAL_META[pid];
+                      const count = portalCounts[pid] || 0;
+                      return (
+                        <button
+                          key={pid}
+                          type="button"
+                          className={`portal-pill-btn ${portalFilter === pid ? 'active' : ''}`}
+                          onClick={() => setPortalFilter(pid)}
+                        >
+                          <span className="portal-dot" style={{ background: meta.accent }} />
+                          <span>
+                            {meta.label}
+                            {count > 0 ? ` (${count})` : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-
-              <div className="filter-bottom-row">
-                <div className="portal-filter-pills" role="group" aria-label="Kaynak Portal Filtresi">
-                  <button
-                    type="button"
-                    className={`portal-pill-btn ${portalFilter === 'all' ? 'active' : ''}`}
-                    onClick={() => setPortalFilter('all')}
-                  >
-                    Tüm Siteler
-                  </button>
-                  {(Object.keys(PORTAL_META) as PortalId[]).map((pid) => {
-                    const meta = PORTAL_META[pid];
-                    const count = portalCounts[pid] || 0;
-                    return (
-                      <button
-                        key={pid}
-                        type="button"
-                        className={`portal-pill-btn ${portalFilter === pid ? 'active' : ''}`}
-                        onClick={() => setPortalFilter(pid)}
-                      >
-                        <span className="portal-dot" style={{ background: meta.accent }} />
-                        <span>
-                          {meta.label}
-                          {count > 0 ? ` (${count})` : ''}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="filter-meta-actions">
-                  <button
-                    id="btn-quick-radar"
-                    type="button"
-                    className={`radar-quick-btn ${userLocation ? 'active' : ''}`}
-                    disabled={locating}
-                    onClick={userLocation ? clearRadarLocation : handleLocateUser}
-                  >
-                    <Crosshair size={14} />
-                    <span>
-                      {locating
-                        ? 'Konum alınıyor...'
-                        : userLocation
-                        ? 'Radarı Kapat'
-                        : 'Yakınımdakiler'}
-                    </span>
-                  </button>
-
-                  <button
-                    id="btn-save-search"
-                    type="button"
-                    className="save-search-btn"
-                    onClick={handleSaveSearch}
-                  >
-                    <Bookmark size={14} />
-                    <span>Aramayı Kaydet</span>
-                  </button>
-                </div>
-              </div>
+              )}
 
               {userLocation && (
                 <div className="active-radar-bar" role="status">
@@ -1502,126 +1664,77 @@ export function App() {
             </div>
           </section>
 
-          <section className="live-portals-hub" aria-label="Tüm Sitelerde Canlı Konut Taraması">
-            <div className="live-scan-hero-bar">
-              <div className="live-scan-copy">
-                <h2>
-                  <Sparkles size={17} className="inline-icon" /> Tüm Sitelerdeki Gerçek İlanları Tek
-                  Ekranda Çek
-                </h2>
-                <p>
-                  <strong>{activeLocationLabel}</strong> ·{' '}
-                  {transactionType === 'satilik' ? 'Satılık' : 'Kiralık'} ·{' '}
-                  {propertyType === 'all' ? 'Daire & Ev' : propertyType}
-                  {roomFilter !== 'all' ? ` · ${roomFilter}` : ''} — Sahibinden, Hepsiemlak,
-                  Emlakjet, RE/MAX, Turyap ve Emlak24
-                </p>
-              </div>
-              <div className="live-scan-actions">
-                <button
-                  id="btn-live-scan-all"
-                  type="button"
-                  className="live-scan-primary-btn"
-                  disabled={scanningLive}
-                  onClick={() => runLiveMetaSearch({ forceRefresh: isAdmin })}
-                >
-                  <RefreshCw size={16} className={scanningLive ? 'spin-icon' : ''} />
-                  <span>
-                    {scanningLive
-                      ? 'Tüm Siteler Taranıyor...'
-                      : liveMetaInfo
-                      ? 'İlanları Yenile'
-                      : 'Tüm Sitelerde Canlı Tara'}
-                  </span>
-                </button>
-                {isAdmin && (
-                  <button
-                    id="btn-configure-live-source"
-                    type="button"
-                    className="live-scan-config-btn"
-                    onClick={() => setShowLiveSourceModal(true)}
-                  >
-                    <Shield size={15} />
-                    <span>
-                      {serverLiveConfigured ? 'Yönetici Ayarı' : 'Yönetici: API Bağla'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {liveError && (
-              <div className="form-banner error" role="alert" style={{ marginTop: 10 }}>
-                <span>{liveError}</span>
-              </div>
-            )}
-
-            <div className="portal-hub-header" style={{ marginTop: 12 }}>
-              <div className="room-filter-pills" role="group" aria-label="Oda sayısı">
-                {ROOM_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    className={`radius-pill ${roomFilter === opt.value ? 'active' : ''}`}
-                    onClick={() => setRoomFilter(opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-              {liveMetaInfo && (
-                <span className="live-cache-badge">
-                  {liveMetaInfo.count} güncel konut ilanı
-                  {isAdmin
-                    ? ` · ${liveMetaInfo.provider.toUpperCase()}${
-                        liveMetaInfo.cached ? ' · Önbellek' : ''
-                      }`
-                    : ''}
+          <section className="compact-portal-strip" aria-label="Canlı Tarama ve Portal Kısayolları">
+            <div className="compact-portal-strip-left">
+              <button
+                id="btn-live-scan-all"
+                type="button"
+                className="compact-scan-btn"
+                disabled={scanningLive}
+                onClick={() => runLiveMetaSearch({ forceRefresh: isAdmin })}
+              >
+                <RefreshCw size={14} className={scanningLive ? 'spin-icon' : ''} />
+                <span>
+                  {scanningLive
+                    ? 'Taranıyor...'
+                    : liveMetaInfo
+                    ? 'İlanları Yenile'
+                    : 'Tüm Sitelerde Tara'}
                 </span>
+              </button>
+
+              {isAdmin && (
+                <button
+                  id="btn-configure-live-source"
+                  type="button"
+                  className="compact-admin-chip"
+                  onClick={() => setShowLiveSourceModal(true)}
+                >
+                  <Shield size={13} />
+                  <span>{serverLiveConfigured ? 'Yönetici' : 'API Bağla'}</span>
+                </button>
               )}
             </div>
 
-            <div className="portal-hub-grid">
+            <div className="compact-portal-links-scroll">
+              <span className="strip-muted-label">Sitede Aç:</span>
               {portalLinks.map((pl) => (
-                <div key={pl.id} className="portal-hub-card">
-                  <div className="portal-hub-card-top">
-                    <span
-                      className="portal-chip"
-                      style={{ background: pl.badgeBg, color: pl.badgeText }}
-                    >
-                      <span className="portal-dot" style={{ background: pl.accent }} />
-                      {pl.label}
-                    </span>
-                    <span className="portal-hub-domain">{pl.domain}</span>
-                  </div>
-                  <div className="portal-hub-actions">
+                <div key={pl.id} className="compact-portal-pill-group">
+                  <a
+                    href={pl.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="compact-portal-link"
+                    title={`${pl.label} ilanlarını sitede aç`}
+                  >
+                    <span className="portal-dot" style={{ background: pl.accent }} />
+                    <span>{pl.label}</span>
+                    <ExternalLink size={11} />
+                  </a>
+                  {pl.mapUrl && (
                     <a
-                      href={pl.url}
+                      href={pl.mapUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="portal-hub-primary-btn"
-                      style={{ background: pl.accent }}
+                      className="compact-portal-map-link"
+                      title={`${pl.label} harita görünümü`}
+                      aria-label={`${pl.label} haritada aç`}
                     >
-                      <span>Sitede Aç</span>
-                      <ExternalLink size={14} />
+                      <MapIcon size={12} />
                     </a>
-                    {pl.mapUrl && (
-                      <a
-                        href={pl.mapUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="portal-hub-map-btn"
-                        title={`${pl.label} harita görünümünde aç`}
-                      >
-                        <MapIcon size={14} />
-                        <span>Harita</span>
-                      </a>
-                    )}
-                  </div>
+                  )}
                 </div>
               ))}
             </div>
           </section>
+
+          {liveError && (
+            <div className="main-workspace" style={{ paddingBottom: 0 }}>
+              <div className="form-banner error" role="alert">
+                <span>{liveError}</span>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -1635,14 +1748,54 @@ export function App() {
         {activeTab === 'kesfet' && (
           <>
             <div className="results-summary-bar">
-              <div className="results-count">
-                <strong>{filteredListings.length}</strong> gerçek konut ilanı ·{' '}
-                {activeLocationLabel}
+              <div className="results-count-wrap">
+                <div className="results-count">
+                  <strong>{filteredListings.length}</strong> konut ilanı · {activeLocationLabel}
+                </div>
+                <span className="residential-only-tag">
+                  <ShieldCheck size={13} />
+                  Yalnızca Daire & Ev
+                </span>
               </div>
-              <span className="residential-only-tag">
-                <ShieldCheck size={14} />
-                Yalnızca Daire & Ev (Ticari Hariç)
-              </span>
+
+              <div className="results-toolbar-right">
+                <select
+                  id="select-sort"
+                  className="mini-area-select"
+                  aria-label="Sıralama"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortOption)}
+                >
+                  <option value="date_desc">Tarih: Yeni → Eski</option>
+                  <option value="date_asc">Tarih: Eski → Yeni</option>
+                  <option value="price_asc">Fiyat: Artan</option>
+                  <option value="price_desc">Fiyat: Azalan</option>
+                  {userLocation && <option value="distance_asc">Konuma En Yakın</option>}
+                </select>
+
+                <div className="view-mode-toggle" role="group" aria-label="Görünüm modu">
+                  <button
+                    id="btn-view-cards"
+                    type="button"
+                    className={viewMode === 'cards' ? 'active' : ''}
+                    onClick={() => handleChangeViewMode('cards')}
+                    title="Kart görünümü"
+                  >
+                    <LayoutGrid size={14} />
+                    <span>Kart</span>
+                  </button>
+                  <button
+                    id="btn-view-compact"
+                    type="button"
+                    className={viewMode === 'compact' ? 'active' : ''}
+                    onClick={() => handleChangeViewMode('compact')}
+                    title="Kompakt liste görünümü"
+                  >
+                    <List size={14} />
+                    <span>Liste</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             {marketStats.pricedCount >= 2 && (
@@ -1683,11 +1836,34 @@ export function App() {
                     onClick={() => setDealsOnly((prev) => !prev)}
                   >
                     <TrendingDown size={15} />
-                    <span>
-                      Fırsat İlanlar ({marketStats.dealListingIds.size})
-                    </span>
+                    <span>Fırsatlar ({marketStats.dealListingIds.size})</span>
                   </button>
                 )}
+              </div>
+            )}
+
+            {neighborhoodOptions.length > 0 && (
+              <div className="neighborhood-chips-bar" role="group" aria-label="Mahalle Filtresi">
+                <button
+                  type="button"
+                  className={`neighborhood-pill ${selectedNeighborhood === 'all' ? 'active' : ''}`}
+                  onClick={() => setSelectedNeighborhood('all')}
+                >
+                  Tüm Mahalleler
+                </button>
+                {neighborhoodOptions.map((n) => (
+                  <button
+                    key={n.name}
+                    type="button"
+                    className={`neighborhood-pill ${selectedNeighborhood === n.name ? 'active' : ''}`}
+                    onClick={() =>
+                      setSelectedNeighborhood((prev) => (prev === n.name ? 'all' : n.name))
+                    }
+                  >
+                    <span>{n.name}</span>
+                    <span className="nb-count">{n.count}</span>
+                  </button>
+                ))}
               </div>
             )}
 
@@ -1729,9 +1905,9 @@ export function App() {
                       </>
                     ) : hasActiveAdvancedFilters ? (
                       <>
-                        <h3>Seçili bütçe / alan filtresine uyan ilan bulunamadı</h3>
+                        <h3>Seçili filtrelere uyan ilan bulunamadı</h3>
                         <p>
-                          Fiyat aralığını veya minimum m² filtresini gevşeterek{' '}
+                          Mahalle, bütçe veya m² filtresini temizleyerek{' '}
                           <strong>{activeLocationLabel}</strong> ilanlarını yeniden görebilirsiniz.
                         </p>
                         <div className="live-portals-links" style={{ justifyContent: 'center' }}>
@@ -1747,9 +1923,7 @@ export function App() {
                       </>
                     ) : (
                       <>
-                        <h3>
-                          {activeLocationLabel} için tüm siteleri tarayın
-                        </h3>
+                        <h3>{activeLocationLabel} için tüm siteleri tarayın</h3>
                         <p>
                           Seçtiğiniz il ve ilçedeki satılık/kiralık daire ve ev ilanlarını tek
                           ekranda görmek için taramayı başlatabilir veya yukarıdaki portallardan
@@ -1770,11 +1944,14 @@ export function App() {
                   </div>
                 ) : (
                   <>
-                    <div className="listings-grid">
+                    <div
+                      className={viewMode === 'compact' ? 'listings-compact-list' : 'listings-grid'}
+                    >
                       {filteredListings.map((item) => (
                         <ListingCard
                           key={item.id}
                           listing={item}
+                          viewMode={viewMode}
                           isFavorite={favoriteIds.has(item.id)}
                           isSelected={selectedListingId === item.id}
                           isCompared={compareIds.has(item.id)}
@@ -2076,7 +2253,9 @@ export function App() {
           onSelect={(nextCitySlug, nextDistrictSlug) => {
             setCitySlug(nextCitySlug);
             setDistrictSlug(nextDistrictSlug);
+            setSelectedNeighborhood('all');
             clearRadarLocation();
+            recordRecentSearch(nextCitySlug, nextDistrictSlug, transactionType);
           }}
           onClose={() => setLocationPickerMode(null)}
         />

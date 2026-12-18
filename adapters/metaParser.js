@@ -146,7 +146,7 @@ export function normalizeSearchHit(hit, ctx, idx) {
   const img =
     typeof hit.imageUrl === 'string' && hit.imageUrl.startsWith('https://')
       ? hit.imageUrl.slice(0, 400)
-      : pickDefaultPhoto(ctx.transactionType, propType, idx);
+      : '';
 
   const addrParts = [neighborhood, ctx.district, ctx.city].filter(Boolean);
   const uniqueAddr = [...new Set(addrParts)].join(', ');
